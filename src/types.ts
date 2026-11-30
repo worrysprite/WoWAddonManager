@@ -14,7 +14,7 @@ export interface AddonSummary {
 	latestFileId?: number | null;
 	/** Display version for the Browse listing's latest file. */
 	latestVersion?: string | null;
-	/** CurseForge allowModDistribution; false → API downloads disabled. */
+	/** CurseForge allowModDistribution; false → download-url blocked (dialog). */
 	allowModDistribution?: boolean | null;
 }
 

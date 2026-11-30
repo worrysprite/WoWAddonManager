@@ -454,8 +454,11 @@ async fn apply_remote_updates(
 			other => other,
 		};
 		if let Some(remote) = remote {
+			let prior_file_id = addon.file_id;
 			apply_update_flags(addon, &remote);
-			if apply_remote_metadata(addon, &remote) {
+			let file_id_pinned = addon.file_id != prior_file_id;
+			let meta_changed = apply_remote_metadata(addon, &remote);
+			if meta_changed || file_id_pinned {
 				upsert_remote_enrichment(&mut stored, addon);
 				manifest_dirty = true;
 			}
@@ -732,25 +735,44 @@ fn needs_thumbnail(addon: &InstalledAddon) -> bool {
 		.unwrap_or(true)
 }
 
-fn remote_newer_than_local(addon: &InstalledAddon, remote: &AddonSummary, remote_file: i64) -> bool {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LocalFreshness {
+	/// Remote file id / version is newer than local.
+	Outdated,
+	/// Local covers remote (equal or newer) — safe to pin file_id.
+	Current,
+	/// No file_id and labels cannot be compared — hide Update, do not pin.
+	Unknown,
+}
+
+fn local_freshness(addon: &InstalledAddon, remote: &AddonSummary, remote_file: i64) -> LocalFreshness {
 	match addon.file_id {
-		Some(local) => remote_file > local,
+		Some(local) => {
+			if remote_file > local {
+				LocalFreshness::Outdated
+			} else {
+				LocalFreshness::Current
+			}
+		}
 		None => {
-			// Manual install / missing file_id: compare TOC/manifest version (and
-			// archive name as fallback) with CF displayName / filename. If local
-			// covers remote, do not offer Update (API-disabled addons rely on this).
+			// Manual install / missing file_id (incl. API-disabled zips): prefer
+			// archive_name over TOC ## Version, then pin when Current.
 			let remote_ver = remote.latest_version.as_deref();
-			match crate::wow::version::local_covers_remote(addon.version.as_deref(), remote_ver) {
-				Some(true) => false,
-				Some(false) => true,
+			match crate::wow::version::local_covers_remote(
+				addon.archive_name.as_deref(),
+				remote_ver,
+			) {
+				Some(true) => LocalFreshness::Current,
+				Some(false) => LocalFreshness::Outdated,
 				None => match crate::wow::version::local_covers_remote(
-					addon.archive_name.as_deref(),
+					addon.version.as_deref(),
 					remote_ver,
 				) {
-					Some(true) => false,
-					Some(false) => true,
-					// Cannot compare — keep offering update (same as before).
-					None => true,
+					Some(true) => LocalFreshness::Current,
+					Some(false) => LocalFreshness::Outdated,
+					// Cannot compare — do not offer Update (false positives after
+					// manual install are worse than a missing tip until labels match).
+					None => LocalFreshness::Unknown,
 				},
 			}
 		}
@@ -758,32 +780,41 @@ fn remote_newer_than_local(addon: &InstalledAddon, remote: &AddonSummary, remote
 }
 
 fn apply_update_flags(addon: &mut InstalledAddon, remote: &AddonSummary) {
-	// Author disabled API distribution (e.g. Auctionator) → app cannot download;
-	// never offer Update (manual zip / open CurseForge instead).
-	if remote.allow_mod_distribution == Some(false) {
-		addon.has_update = false;
-		addon.remote_version = None;
-		addon.remote_file_id = None;
-		return;
-	}
 	// No installable CurseForge file for this client flavor (e.g. Retail-only
 	// project on Forever) → never show an update affordance.
+	// Do NOT gate on allowModDistribution: authors rarely re-enable API
+	// distribution; still show Update when local is behind so users can open CF.
 	let Some(remote_file) = remote.latest_file_id else {
 		addon.has_update = false;
 		addon.remote_version = None;
 		addon.remote_file_id = None;
 		return;
 	};
-	let newer_file = remote_newer_than_local(addon, remote, remote_file);
-
-	if newer_file {
-		addon.has_update = true;
-		// Prefer CF displayName / filename; never use updatedAt as a "version".
-		addon.remote_version = remote
-			.latest_version
-			.clone()
-			.filter(|v| !v.trim().is_empty());
-		addon.remote_file_id = Some(remote_file);
+	match local_freshness(addon, remote, remote_file) {
+		LocalFreshness::Outdated => {
+			addon.has_update = true;
+			// Prefer CF displayName / filename; never use updatedAt as a "version".
+			addon.remote_version = remote
+				.latest_version
+				.clone()
+				.filter(|v| !v.trim().is_empty());
+			addon.remote_file_id = Some(remote_file);
+		}
+		LocalFreshness::Current => {
+			addon.has_update = false;
+			addon.remote_version = None;
+			addon.remote_file_id = None;
+			// Pin the matched CF file so later checks use file_id (not fragile
+			// version strings). Manual zip installs start with file_id=None.
+			if addon.file_id.is_none() {
+				addon.file_id = Some(remote_file);
+			}
+		}
+		LocalFreshness::Unknown => {
+			addon.has_update = false;
+			addon.remote_version = None;
+			addon.remote_file_id = None;
+		}
 	}
 }
 
@@ -877,6 +908,10 @@ fn upsert_remote_enrichment(stored: &mut crate::types::AddonManifest, addon: &In
 		{
 			entry.name = Some(addon.title.clone());
 		}
+		// Pin CF file_id after a manual install is confirmed current.
+		if addon.file_id.is_some() && entry.file_id != addon.file_id {
+			entry.file_id = addon.file_id;
+		}
 		if entry.curseforge_id != addon.curseforge_id && addon.curseforge_id.is_some() {
 			entry.curseforge_id = addon.curseforge_id;
 			entry.curseforge_slug = addon.curseforge_slug.clone();
@@ -936,6 +971,22 @@ fn upsert_remote_enrichment(stored: &mut crate::types::AddonManifest, addon: &In
 			related_folders: addon.related_folders.clone(),
 			is_primary: addon.is_primary,
 		});
+	}
+	// Suite siblings share the same CF package file once the primary is pinned.
+	if addon.related_folders.len() > 1 {
+		if let Some(fid) = addon.file_id {
+			for folder in &addon.related_folders {
+				if let Some(sibling) = stored
+					.addons
+					.iter_mut()
+					.find(|a| a.folder_name == *folder)
+				{
+					if sibling.file_id != Some(fid) {
+						sibling.file_id = Some(fid);
+					}
+				}
+			}
+		}
 	}
 	stored.version = 1;
 }
@@ -1222,6 +1273,7 @@ mod tests {
 		apply_update_flags(&mut addon, &remote);
 		assert!(!addon.has_update);
 		assert!(addon.remote_file_id.is_none());
+		assert_eq!(addon.file_id, Some(99));
 	}
 
 	#[test]
@@ -1234,6 +1286,7 @@ mod tests {
 		assert!(addon.has_update);
 		assert_eq!(addon.remote_file_id, Some(99));
 		assert_eq!(addon.remote_version.as_deref(), Some("PostBox 1.4.0"));
+		assert!(addon.file_id.is_none());
 	}
 
 	#[test]
@@ -1245,6 +1298,7 @@ mod tests {
 		let remote = sample_remote(99, Some("PostBox 1.4.0"));
 		apply_update_flags(&mut addon, &remote);
 		assert!(!addon.has_update);
+		assert_eq!(addon.file_id, Some(99));
 	}
 
 	#[test]
@@ -1259,19 +1313,44 @@ mod tests {
 	}
 
 	#[test]
-	fn apply_update_flags_hides_when_api_distribution_disabled() {
-		// Auctionator-style: CF lists a newer file, but author disabled API
-		// distribution — Update would only open the CF dialog, never download.
+	fn apply_update_flags_api_disabled_behind_still_shows_update() {
+		// Auctionator-style: API distribution off, but local is behind CF —
+		// still show Update (click opens CF dialog); do not forever-hide.
 		let mut addon = sample_installed("Auctionator");
-		addon.file_id = Some(50);
+		addon.file_id = None;
 		addon.version = Some("301".into());
-		addon.has_update = true;
+		let mut remote = sample_remote(99, Some("Auctionator 302"));
+		remote.allow_mod_distribution = Some(false);
+		apply_update_flags(&mut addon, &remote);
+		assert!(addon.has_update);
+		assert_eq!(addon.remote_file_id, Some(99));
+		assert!(addon.file_id.is_none());
+	}
+
+	#[test]
+	fn apply_update_flags_api_disabled_current_hides_and_pins() {
+		// Manual zip matches CF latest while API distribution stays false →
+		// hide Update and pin file_id so later checks stay quiet.
+		let mut addon = sample_installed("Auctionator");
+		addon.file_id = None;
+		addon.version = Some("302".into());
 		let mut remote = sample_remote(99, Some("Auctionator 302"));
 		remote.allow_mod_distribution = Some(false);
 		apply_update_flags(&mut addon, &remote);
 		assert!(!addon.has_update);
+		assert_eq!(addon.file_id, Some(99));
 		assert!(addon.remote_file_id.is_none());
-		assert!(addon.remote_version.is_none());
+	}
+
+	#[test]
+	fn apply_update_flags_unknown_labels_hide_update() {
+		let mut addon = sample_installed("OddAddon");
+		addon.file_id = None;
+		addon.version = Some("nightly".into());
+		let remote = sample_remote(99, Some("build-xyz"));
+		apply_update_flags(&mut addon, &remote);
+		assert!(!addon.has_update);
+		assert!(addon.file_id.is_none());
 	}
 
 	#[test]
