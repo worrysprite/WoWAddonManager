@@ -301,6 +301,9 @@ fn map_json_addon(value: &Value) -> Option<AddonSummary> {
 		flavors: Vec::new(),
 		latest_file_id,
 		latest_version,
+		latest_file_name: None,
+		latest_file_date: None,
+		allow_mod_distribution: None,
 	})
 }
 
@@ -341,6 +344,9 @@ fn parse_html_cards(body: &str, page: u32, page_size: u32) -> Option<SearchResul
 			website_url: format!("https://www.curseforge.com/wow/addons/{slug}"),
 			latest_file_id: None,
 			latest_version: None,
+			latest_file_name: None,
+			latest_file_date: None,
+			allow_mod_distribution: None,
 		});
 		if items.len() >= page_size as usize {
 			break;

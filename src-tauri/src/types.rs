@@ -19,6 +19,17 @@ pub struct AddonSummary {
 	/// Display version for the picked latest file (CF displayName / filename).
 	#[serde(default)]
 	pub latest_version: Option<String>,
+	/// CF `latestFiles[].fileName` for the picked file (e.g. `Auctionator-357.zip`).
+	#[serde(default)]
+	pub latest_file_name: Option<String>,
+	/// CF `latestFiles[].fileDate` (ISO) for the picked file.
+	#[serde(default)]
+	pub latest_file_date: Option<String>,
+	/// CurseForge `allowModDistribution`. `Some(false)` means API download-url
+	/// fails (`CF_API_DISTRIBUTION_DISABLED`); Update is still based on version /
+	/// file freshness (click may open the CF dialog), not forever-hidden.
+	#[serde(default)]
+	pub allow_mod_distribution: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

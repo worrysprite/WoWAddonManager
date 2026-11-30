@@ -592,21 +592,33 @@ fn pick_file_from_indexes(
 	preferred_type_id: Option<i64>,
 ) -> (Option<i64>, String) {
 	if let Some(want) = preferred_type_id {
+		// Client flavor + Release only (releaseType 1). Skip Beta/Alpha indexes
+		// that often appear first (e.g. Auctionator Forever alpha before 357).
+		let mut best: Option<(i64, String)> = None;
 		for index in indexes {
 			if index.get("gameVersionTypeId").and_then(|v| v.as_i64()) != Some(want) {
 				continue;
 			}
-			if let Some(file_id) = index.get("fileId").and_then(|v| v.as_i64()) {
-				let ver = index
-					.get("gameVersion")
-					.and_then(|v| v.as_str())
-					.unwrap_or("")
-					.to_string();
-				return (Some(file_id), ver);
+			if index.get("releaseType").and_then(|v| v.as_i64()) != Some(1) {
+				continue;
+			}
+			let Some(file_id) = index.get("fileId").and_then(|v| v.as_i64()) else {
+				continue;
+			};
+			let ver = index
+				.get("gameVersion")
+				.and_then(|v| v.as_str())
+				.unwrap_or("")
+				.to_string();
+			if best.as_ref().map(|(id, _)| file_id > *id).unwrap_or(true) {
+				best = Some((file_id, ver));
 			}
 		}
-		// Do not silently fall back to Retail when a flavor was requested.
-		return (None, String::new());
+		return match best {
+			Some((id, ver)) => (Some(id), ver),
+			// Do not silently fall back to Retail / non-Release when a flavor was requested.
+			None => (None, String::new()),
+		};
 	}
 	if let Some(index) = indexes.first() {
 		let file_id = index.get("fileId").and_then(|v| v.as_i64());
@@ -630,51 +642,69 @@ fn strip_archive_ext(name: &str) -> String {
 	name.to_string()
 }
 
-/// Prefer CF file displayName, then archive filename (sans extension).
-fn resolve_latest_version(value: &Value, file_id: Option<i64>) -> Option<String> {
+/// Meta for the picked CF file: display label, archive fileName, fileDate.
+fn resolve_latest_file_meta(
+	value: &Value,
+	file_id: Option<i64>,
+) -> (Option<String>, Option<String>, Option<String>) {
 	let Some(fid) = file_id else {
-		return None;
+		return (None, None, None);
 	};
+	let mut file_name: Option<String> = None;
+	let mut file_date: Option<String> = None;
+	let mut display: Option<String> = None;
 	if let Some(files) = value.get("latestFiles").and_then(|v| v.as_array()) {
 		for file in files {
 			if file.get("id").and_then(|v| v.as_i64()) != Some(fid) {
 				continue;
 			}
-			if let Some(name) = file
+			display = file
 				.get("displayName")
 				.and_then(|v| v.as_str())
 				.map(str::trim)
 				.filter(|s| !s.is_empty())
-			{
-				return Some(name.to_string());
-			}
-			if let Some(name) = file
+				.map(|s| s.to_string());
+			file_name = file
 				.get("fileName")
 				.and_then(|v| v.as_str())
 				.map(str::trim)
 				.filter(|s| !s.is_empty())
-			{
-				return Some(strip_archive_ext(name));
-			}
-		}
-	}
-	if let Some(indexes) = value.get("latestFilesIndexes").and_then(|v| v.as_array()) {
-		for index in indexes {
-			if index.get("fileId").and_then(|v| v.as_i64()) != Some(fid) {
-				continue;
-			}
-			if let Some(name) = index
-				.get("filename")
-				.or_else(|| index.get("fileName"))
+				.map(|s| s.to_string());
+			file_date = file
+				.get("fileDate")
 				.and_then(|v| v.as_str())
 				.map(str::trim)
 				.filter(|s| !s.is_empty())
-			{
-				return Some(strip_archive_ext(name));
+				.map(|s| s.to_string());
+			break;
+		}
+	}
+	if file_name.is_none() {
+		if let Some(indexes) = value.get("latestFilesIndexes").and_then(|v| v.as_array()) {
+			for index in indexes {
+				if index.get("fileId").and_then(|v| v.as_i64()) != Some(fid) {
+					continue;
+				}
+				file_name = index
+					.get("filename")
+					.or_else(|| index.get("fileName"))
+					.and_then(|v| v.as_str())
+					.map(str::trim)
+					.filter(|s| !s.is_empty())
+					.map(|s| s.to_string());
+				if file_name.is_some() {
+					break;
+				}
 			}
 		}
 	}
-	None
+	let version = display.or_else(|| file_name.as_ref().map(|n| strip_archive_ext(n)));
+	(version, file_name, file_date)
+}
+
+/// Prefer CF file displayName, then archive filename (sans extension).
+fn resolve_latest_version(value: &Value, file_id: Option<i64>) -> Option<String> {
+	resolve_latest_file_meta(value, file_id).0
 }
 
 fn map_mod(value: &Value, preferred_type_id: Option<i64>) -> Option<AddonSummary> {
@@ -760,7 +790,9 @@ fn map_mod(value: &Value, preferred_type_id: Option<i64>) -> Option<AddonSummary
 	} else {
 		String::new()
 	};
-	let latest_version = resolve_latest_version(value, latest_file_id);
+	let (latest_version, latest_file_name, latest_file_date) =
+		resolve_latest_file_meta(value, latest_file_id);
+	let allow_mod_distribution = value.get("allowModDistribution").and_then(|v| v.as_bool());
 
 	Some(AddonSummary {
 		id,
@@ -777,6 +809,9 @@ fn map_mod(value: &Value, preferred_type_id: Option<i64>) -> Option<AddonSummary
 		flavors,
 		latest_file_id,
 		latest_version,
+		latest_file_name,
+		latest_file_date,
+		allow_mod_distribution,
 	})
 }
 
@@ -874,12 +909,14 @@ mod tests {
 			serde_json::json!({
 				"fileId": 111,
 				"gameVersion": "12.0.0",
-				"gameVersionTypeId": 517
+				"gameVersionTypeId": 517,
+				"releaseType": 1
 			}),
 			serde_json::json!({
 				"fileId": 222,
 				"gameVersion": "1.60.0",
-				"gameVersionTypeId": 88568
+				"gameVersionTypeId": 88568,
+				"releaseType": 1
 			}),
 		];
 		let (id, ver) = pick_file_from_indexes(&indexes, Some(88568));
@@ -890,11 +927,81 @@ mod tests {
 	}
 
 	#[test]
+	fn pick_file_skips_non_release_for_flavor() {
+		// Auctionator-style: Forever alpha index appears before Release 357.
+		let indexes = vec![
+			serde_json::json!({
+				"fileId": 9918335,
+				"filename": "Auctionator-357-1-g96e525a.zip",
+				"gameVersion": "1.60.1",
+				"gameVersionTypeId": 88568,
+				"releaseType": 3
+			}),
+			serde_json::json!({
+				"fileId": 9879114,
+				"filename": "Auctionator-357.zip",
+				"gameVersion": "1.60.1",
+				"gameVersionTypeId": 88568,
+				"releaseType": 1
+			}),
+		];
+		let (id, ver) = pick_file_from_indexes(&indexes, Some(88568));
+		assert_eq!(id, Some(9879114));
+		assert_eq!(ver, "1.60.1");
+	}
+
+	#[test]
+	fn map_mod_forever_picks_release_file_meta() {
+		let value = serde_json::json!({
+			"id": 6124,
+			"slug": "auctionator",
+			"name": "Auctionator",
+			"summary": "x",
+			"authors": [{"name": "A"}],
+			"downloadCount": 1,
+			"dateModified": "2026-11-28",
+			"allowModDistribution": false,
+			"mainFileId": 9879114,
+			"categories": [],
+			"latestFilesIndexes": [
+				{
+					"fileId": 9918335,
+					"filename": "Auctionator-357-1-g96e525a.zip",
+					"gameVersion": "1.60.1",
+					"gameVersionTypeId": 88568,
+					"releaseType": 3
+				},
+				{
+					"fileId": 9879114,
+					"filename": "Auctionator-357.zip",
+					"gameVersion": "1.60.1",
+					"gameVersionTypeId": 88568,
+					"releaseType": 1
+				}
+			],
+			"latestFiles": [{
+				"id": 9879114,
+				"displayName": "357",
+				"fileName": "Auctionator-357.zip",
+				"fileDate": "2026-11-28T22:54:17.33Z",
+				"releaseType": 1
+			}]
+		});
+		let item = map_mod(&value, Some(88568)).unwrap();
+		assert_eq!(item.latest_file_id, Some(9879114));
+		assert_eq!(item.latest_file_name.as_deref(), Some("Auctionator-357.zip"));
+		assert_eq!(item.latest_file_date.as_deref(), Some("2026-11-28T22:54:17.33Z"));
+		assert_eq!(item.latest_version.as_deref(), Some("357"));
+		assert_eq!(item.allow_mod_distribution, Some(false));
+	}
+
+	#[test]
 	fn pick_file_does_not_fall_back_to_retail_when_flavor_missing() {
 		let indexes = vec![serde_json::json!({
 			"fileId": 111,
 			"gameVersion": "12.0.0",
-			"gameVersionTypeId": 517
+			"gameVersionTypeId": 517,
+			"releaseType": 1
 		})];
 		let (id, ver) = pick_file_from_indexes(&indexes, Some(88568));
 		assert_eq!(id, None);
@@ -932,6 +1039,40 @@ mod tests {
 		assert_eq!(item.latest_file_id, None);
 		assert!(item.latest_game_version.is_empty());
 		assert_eq!(item.flavors, vec!["Retail".to_string()]);
+		assert_eq!(item.allow_mod_distribution, None);
+	}
+
+	#[test]
+	fn map_mod_reads_allow_mod_distribution() {
+		let value = serde_json::json!({
+			"id": 6124,
+			"slug": "auctionator",
+			"name": "Auctionator",
+			"summary": "x",
+			"authors": [{"name": "A"}],
+			"downloadCount": 1,
+			"dateModified": "2026-01-01",
+			"allowModDistribution": false,
+			"categories": [],
+			"latestFilesIndexes": [{
+				"fileId": 222,
+				"gameVersion": "11.0.0",
+				"gameVersionTypeId": 517,
+				"releaseType": 1
+			}],
+			"latestFiles": [{
+				"id": 222,
+				"displayName": "Auctionator 302",
+				"fileName": "Auctionator-302.zip",
+				"fileDate": "2026-11-01T00:00:00Z",
+				"releaseType": 1
+			}]
+		});
+		let item = map_mod(&value, None).unwrap();
+		assert_eq!(item.allow_mod_distribution, Some(false));
+		assert_eq!(item.latest_file_id, Some(222));
+		assert_eq!(item.latest_file_name.as_deref(), Some("Auctionator-302.zip"));
+		assert_eq!(item.latest_file_date.as_deref(), Some("2026-11-01T00:00:00Z"));
 	}
 
 	#[test]
@@ -951,17 +1092,19 @@ mod tests {
 					{
 						"fileId": 111,
 						"gameVersion": "12.0.0",
-						"gameVersionTypeId": 517
+						"gameVersionTypeId": 517,
+						"releaseType": 1
 					},
 					{
 						"fileId": 222,
 						"gameVersion": "1.60.1",
-						"gameVersionTypeId": 88568
+						"gameVersionTypeId": 88568,
+						"releaseType": 1
 					}
 				],
 				"latestFiles": [
-					{ "id": 111, "displayName": "QuestieDB 12.0", "fileName": "a.zip" },
-					{ "id": 222, "displayName": "QuestieDB 1.60.1", "fileName": "b.zip" }
+					{ "id": 111, "displayName": "QuestieDB 12.0", "fileName": "a.zip", "fileDate": "2026-01-01T00:00:00Z" },
+					{ "id": 222, "displayName": "QuestieDB 1.60.1", "fileName": "b.zip", "fileDate": "2026-02-01T00:00:00Z" }
 				]
 			}],
 			"pagination": { "totalCount": 1 }
