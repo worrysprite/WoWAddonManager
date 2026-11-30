@@ -816,15 +816,42 @@ fn apply_update_flags(addon: &mut InstalledAddon, remote: &AddonSummary) {
 	}
 }
 
+/// When the installed row is a suite / child folder of a CF package, show the
+/// CurseForge project title instead of a module TOC title.
+///
+/// `related_folders.len() > 1` is the common case. Also treat rows whose folder
+/// or TOC title clearly is not the CF package (e.g. `DBM-Raids-Vanilla` /
+/// `<DBM Mod> Raids (Vanilla)` vs 「DBM - Forever and Vanilla」) — related_folders
+/// can be `[self]` when siblings were skipped, filtered, or not yet linked.
+fn should_use_cf_package_title(addon: &InstalledAddon, remote: &AddonSummary) -> bool {
+	let remote_name = remote.name.trim();
+	if remote_name.is_empty() {
+		return false;
+	}
+	if addon.related_folders.len() > 1 {
+		return true;
+	}
+	let folder_is_package = crate::wow::match_remote::names_loosely_equal(
+		addon.folder_name.as_str(),
+		remote_name,
+	) || crate::wow::match_remote::names_loosely_equal(
+		addon.folder_name.as_str(),
+		remote.slug.as_str(),
+	);
+	let title_is_package =
+		crate::wow::match_remote::names_loosely_equal(addon.title.as_str(), remote_name);
+	!folder_is_package && !title_is_package
+}
+
 /// Fill missing CurseForge metadata (icon, ids, categories). Returns true if anything changed.
 fn apply_remote_metadata(addon: &mut InstalledAddon, remote: &AddonSummary) -> bool {
 	let mut changed = false;
 
-	// Suite row: show CurseForge package title (e.g. 「DBM - Forever and Vanilla」)
-	// instead of a child TOC title like 「World Bosses (Vanilla)」.
-	if addon.related_folders.len() > 1 {
+	// Suite / child TOC row: show CurseForge package title (e.g. 「DBM - Forever
+	// and Vanilla」) instead of 「<DBM Mod> Raids (Vanilla)」 / World Bosses.
+	if should_use_cf_package_title(addon, remote) {
 		let remote_name = remote.name.trim();
-		if !remote_name.is_empty() && addon.title != remote_name {
+		if addon.title != remote_name {
 			addon.title = remote_name.to_string();
 			changed = true;
 		}
@@ -899,9 +926,8 @@ fn upsert_remote_enrichment(stored: &mut crate::types::AddonManifest, addon: &In
 		if entry.thumbnail_url.as_ref().map(|u| u.is_empty()).unwrap_or(true) {
 			entry.thumbnail_url = addon.thumbnail_url.clone();
 		}
-		// Keep suite display name in sync with CurseForge package title.
-		if addon.related_folders.len() > 1
-			&& !addon.title.trim().is_empty()
+		// Keep display name in sync when enrich rewrote TOC → CF package title.
+		if !addon.title.trim().is_empty()
 			&& entry.name.as_deref() != Some(addon.title.as_str())
 		{
 			entry.name = Some(addon.title.clone());
@@ -1373,6 +1399,54 @@ mod tests {
 		assert_eq!(addon.curseforge_id, Some(42));
 		assert_eq!(addon.categories, vec!["Buffs & Debuffs".to_string()]);
 		assert!(!needs_thumbnail(&addon));
+	}
+
+	#[test]
+	fn apply_remote_metadata_suite_related_uses_cf_package_title() {
+		let mut addon = sample_installed("DBM-Raids-Vanilla");
+		addon.title = "<DBM Mod> Raids (Vanilla)".into();
+		addon.related_folders = vec![
+			"DBM-Azeroth".into(),
+			"DBM-Raids-Vanilla".into(),
+		];
+		let remote = sample_remote(9767225, Some("DBM-Vanilla_SoD-r837"));
+		let mut remote = remote;
+		remote.id = 16442;
+		remote.slug = "dbm-vanilla".into();
+		remote.name = "DBM - Forever and Vanilla".into();
+		assert!(apply_remote_metadata(&mut addon, &remote));
+		assert_eq!(addon.title, "DBM - Forever and Vanilla");
+	}
+
+	#[test]
+	fn apply_remote_metadata_child_primary_without_siblings_uses_cf_title() {
+		// related_folders == [self] (siblings skipped / unlinked) must still
+		// rewrite the child TOC title to the CF suite package name.
+		let mut addon = sample_installed("DBM-Raids-Vanilla");
+		addon.title = "<DBM Mod> Raids (Vanilla)".into();
+		addon.related_folders = vec!["DBM-Raids-Vanilla".into()];
+		addon.curseforge_id = Some(16442);
+		let mut remote = sample_remote(9767225, Some("DBM-Vanilla_SoD-r837"));
+		remote.id = 16442;
+		remote.slug = "dbm-vanilla".into();
+		remote.name = "DBM - Forever and Vanilla".into();
+		assert!(should_use_cf_package_title(&addon, &remote));
+		assert!(apply_remote_metadata(&mut addon, &remote));
+		assert_eq!(addon.title, "DBM - Forever and Vanilla");
+	}
+
+	#[test]
+	fn apply_remote_metadata_keeps_matching_solo_toc_title() {
+		let mut addon = sample_installed("PostBox");
+		addon.title = "PostBox".into();
+		addon.related_folders = vec!["PostBox".into()];
+		let mut remote = sample_remote(1, Some("1.4.0"));
+		remote.name = "PostBox".into();
+		remote.slug = "postbox".into();
+		assert!(!should_use_cf_package_title(&addon, &remote));
+		let before = addon.title.clone();
+		let _ = apply_remote_metadata(&mut addon, &remote);
+		assert_eq!(addon.title, before);
 	}
 
 	fn temp_install() -> (std::path::PathBuf, WowInstall) {

@@ -19,6 +19,7 @@
 ## 1.9.1 更新
 - 修复：Forever（无限）上手动安装最新 `DBM-Vanilla_SoD` 后仍显示 Update。手动安装优先用压缩包名与 CF 文件名比较，确认已是最新后写入 `file_id`；无法比较时不再默认显示 Update
 - 修复：安装成功提示误用子 TOC 标题（如 World Bosses）；现只取合集父项，并等富化后再用 CurseForge 包名
+- 修复：已安装列表合集行富化后仍显示子 TOC 标题（如 `<DBM Mod> Raids (Vanilla)`）；文件夹/标题与 CF 包名明显不符时也改为包名「DBM - Forever and Vanilla」，并写回 manifest
 - 文案：安装成功提示由「已手动安装」改为「已安装」（英文同步为 Installed）
 
 ## 1.9.0 更新
