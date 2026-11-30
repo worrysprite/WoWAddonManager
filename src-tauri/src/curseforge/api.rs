@@ -761,6 +761,7 @@ fn map_mod(value: &Value, preferred_type_id: Option<i64>) -> Option<AddonSummary
 		String::new()
 	};
 	let latest_version = resolve_latest_version(value, latest_file_id);
+	let allow_mod_distribution = value.get("allowModDistribution").and_then(|v| v.as_bool());
 
 	Some(AddonSummary {
 		id,
@@ -777,6 +778,7 @@ fn map_mod(value: &Value, preferred_type_id: Option<i64>) -> Option<AddonSummary
 		flavors,
 		latest_file_id,
 		latest_version,
+		allow_mod_distribution,
 	})
 }
 
@@ -932,6 +934,30 @@ mod tests {
 		assert_eq!(item.latest_file_id, None);
 		assert!(item.latest_game_version.is_empty());
 		assert_eq!(item.flavors, vec!["Retail".to_string()]);
+		assert_eq!(item.allow_mod_distribution, None);
+	}
+
+	#[test]
+	fn map_mod_reads_allow_mod_distribution() {
+		let value = serde_json::json!({
+			"id": 6124,
+			"slug": "auctionator",
+			"name": "Auctionator",
+			"summary": "x",
+			"authors": [{"name": "A"}],
+			"downloadCount": 1,
+			"dateModified": "2026-01-01",
+			"allowModDistribution": false,
+			"categories": [],
+			"latestFilesIndexes": [{
+				"fileId": 222,
+				"gameVersion": "11.0.0",
+				"gameVersionTypeId": 517
+			}]
+		});
+		let item = map_mod(&value, None).unwrap();
+		assert_eq!(item.allow_mod_distribution, Some(false));
+		assert_eq!(item.latest_file_id, Some(222));
 	}
 
 	#[test]

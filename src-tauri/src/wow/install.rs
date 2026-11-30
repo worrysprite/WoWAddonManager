@@ -627,6 +627,7 @@ mod tests {
 			website_url: String::new(),
 			latest_file_id: Some(1),
 			latest_version: None,
+			allow_mod_distribution: None,
 		}
 	}
 

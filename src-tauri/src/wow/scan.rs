@@ -758,9 +758,20 @@ fn remote_newer_than_local(addon: &InstalledAddon, remote: &AddonSummary, remote
 }
 
 fn apply_update_flags(addon: &mut InstalledAddon, remote: &AddonSummary) {
+	// Author disabled API distribution (e.g. Auctionator) → app cannot download;
+	// never offer Update (manual zip / open CurseForge instead).
+	if remote.allow_mod_distribution == Some(false) {
+		addon.has_update = false;
+		addon.remote_version = None;
+		addon.remote_file_id = None;
+		return;
+	}
 	// No installable CurseForge file for this client flavor (e.g. Retail-only
 	// project on Forever) → never show an update affordance.
 	let Some(remote_file) = remote.latest_file_id else {
+		addon.has_update = false;
+		addon.remote_version = None;
+		addon.remote_file_id = None;
 		return;
 	};
 	let newer_file = remote_newer_than_local(addon, remote, remote_file);
@@ -1124,6 +1135,7 @@ mod tests {
 			website_url: String::new(),
 			latest_file_id: Some(99),
 			latest_version: None,
+			allow_mod_distribution: None,
 		};
 		assert!(remote_matches_installed(&addon, &item));
 	}
@@ -1148,6 +1160,7 @@ mod tests {
 			website_url: String::new(),
 			latest_file_id: Some(1),
 			latest_version: None,
+			allow_mod_distribution: None,
 		};
 		assert!(!remote_matches_installed(&addon, &retail));
 	}
@@ -1172,6 +1185,7 @@ mod tests {
 			website_url: String::new(),
 			latest_file_id: None,
 			latest_version: None,
+			allow_mod_distribution: None,
 		};
 		apply_update_flags(&mut addon, &remote);
 		assert!(!addon.has_update);
@@ -1194,6 +1208,7 @@ mod tests {
 			website_url: String::new(),
 			latest_file_id: Some(file_id),
 			latest_version: latest_version.map(|s| s.to_string()),
+			allow_mod_distribution: Some(true),
 		}
 	}
 
@@ -1244,6 +1259,22 @@ mod tests {
 	}
 
 	#[test]
+	fn apply_update_flags_hides_when_api_distribution_disabled() {
+		// Auctionator-style: CF lists a newer file, but author disabled API
+		// distribution — Update would only open the CF dialog, never download.
+		let mut addon = sample_installed("Auctionator");
+		addon.file_id = Some(50);
+		addon.version = Some("301".into());
+		addon.has_update = true;
+		let mut remote = sample_remote(99, Some("Auctionator 302"));
+		remote.allow_mod_distribution = Some(false);
+		apply_update_flags(&mut addon, &remote);
+		assert!(!addon.has_update);
+		assert!(addon.remote_file_id.is_none());
+		assert!(addon.remote_version.is_none());
+	}
+
+	#[test]
 	fn apply_remote_metadata_fills_missing_thumbnail_and_clears_manual() {
 		let mut addon = sample_installed("WeakAuras");
 		let remote = AddonSummary {
@@ -1261,6 +1292,7 @@ mod tests {
 			website_url: "https://www.curseforge.com/wow/addons/weakauras-2".into(),
 			latest_file_id: Some(99),
 			latest_version: Some("3.7.0".into()),
+			allow_mod_distribution: Some(true),
 		};
 		assert!(apply_remote_metadata(&mut addon, &remote));
 		assert_eq!(

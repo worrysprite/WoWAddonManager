@@ -19,6 +19,10 @@ pub struct AddonSummary {
 	/// Display version for the picked latest file (CF displayName / filename).
 	#[serde(default)]
 	pub latest_version: Option<String>,
+	/// CurseForge `allowModDistribution`. `Some(false)` means the author disabled
+	/// API downloads (`CF_API_DISTRIBUTION_DISABLED`); the app cannot update via CF.
+	#[serde(default)]
+	pub allow_mod_distribution: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
