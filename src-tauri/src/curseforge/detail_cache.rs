@@ -135,6 +135,8 @@ mod tests {
 				website_url: String::new(),
 				latest_file_id: None,
 				latest_version: None,
+				latest_file_name: None,
+				latest_file_date: None,
 				allow_mod_distribution: None,
 			},
 			description_html: format!("<p>{id}</p>"),

@@ -35,6 +35,11 @@ fn strip_archive_ext(name: &str) -> &str {
 	name
 }
 
+/// Public stem of an archive / CF fileName (drops `.zip` etc.).
+pub fn strip_archive_ext_public(name: &str) -> String {
+	strip_archive_ext(name).to_string()
+}
+
 /// Pull dotted numeric parts from labels like `1.4.0`, `v12.6.2`, `PostBox 1.4.0`.
 pub fn extract_version_parts(raw: &str) -> Option<Vec<u64>> {
 	let s = strip_archive_ext(raw.trim());

@@ -14,6 +14,10 @@ export interface AddonSummary {
 	latestFileId?: number | null;
 	/** Display version for the Browse listing's latest file. */
 	latestVersion?: string | null;
+	/** CF latestFiles[].fileName for the picked file. */
+	latestFileName?: string | null;
+	/** CF latestFiles[].fileDate (ISO) for the picked file. */
+	latestFileDate?: string | null;
 	/** CurseForge allowModDistribution; false → download-url blocked (dialog). */
 	allowModDistribution?: boolean | null;
 }

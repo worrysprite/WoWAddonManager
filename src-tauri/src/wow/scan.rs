@@ -745,6 +745,61 @@ enum LocalFreshness {
 	Unknown,
 }
 
+fn archive_names_equal(local: Option<&str>, remote_file_name: Option<&str>) -> bool {
+	let Some(local) = local.map(str::trim).filter(|s| !s.is_empty()) else {
+		return false;
+	};
+	let Some(remote) = remote_file_name.map(str::trim).filter(|s| !s.is_empty()) else {
+		return false;
+	};
+	let local_base = std::path::Path::new(local)
+		.file_name()
+		.and_then(|s| s.to_str())
+		.unwrap_or(local);
+	let remote_base = std::path::Path::new(remote)
+		.file_name()
+		.and_then(|s| s.to_str())
+		.unwrap_or(remote);
+	if local_base.eq_ignore_ascii_case(remote_base) {
+		return true;
+	}
+	// Stem match: Auctionator-357.zip vs Auctionator-357
+	let local_stem = crate::wow::version::strip_archive_ext_public(local_base);
+	let remote_stem = crate::wow::version::strip_archive_ext_public(remote_base);
+	!local_stem.is_empty() && local_stem.eq_ignore_ascii_case(&remote_stem)
+}
+
+fn parse_cf_datetime(raw: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+	let s = raw.trim();
+	if s.is_empty() {
+		return None;
+	}
+	chrono::DateTime::parse_from_rfc3339(s)
+		.map(|dt| dt.with_timezone(&chrono::Utc))
+		.ok()
+		.or_else(|| {
+			// CF sometimes emits fractional seconds without timezone offset.
+			chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S%.f")
+				.ok()
+				.map(|n| n.and_utc())
+		})
+		.or_else(|| {
+			chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S")
+				.ok()
+				.map(|n| n.and_utc())
+		})
+}
+
+fn remote_file_newer_than_install(remote_date: Option<&str>, install_time: Option<&str>) -> bool {
+	let Some(remote) = remote_date.and_then(parse_cf_datetime) else {
+		return false;
+	};
+	let Some(local) = install_time.and_then(parse_cf_datetime) else {
+		return false;
+	};
+	remote > local
+}
+
 fn local_freshness(addon: &InstalledAddon, remote: &AddonSummary, remote_file: i64) -> LocalFreshness {
 	match addon.file_id {
 		Some(local) => {
@@ -755,8 +810,41 @@ fn local_freshness(addon: &InstalledAddon, remote: &AddonSummary, remote_file: i
 			}
 		}
 		None => {
-			// Manual install / missing file_id (incl. API-disabled zips): prefer
-			// archive_name over TOC ## Version, then pin when Current.
+			// Manual install (e.g. Forever Auctionator): prefer archive name /
+			// CF fileDate over fragile TOC vs displayName.
+			let has_archive = addon
+				.archive_name
+				.as_ref()
+				.map(|s| !s.trim().is_empty())
+				.unwrap_or(false);
+			let install_time = addon
+				.installed_at
+				.as_deref()
+				.or(addon.updated_at.as_deref())
+				.map(str::trim)
+				.filter(|s| !s.is_empty());
+			let has_install_time = install_time.is_some();
+			let has_remote_file_meta =
+				remote.latest_file_name.is_some() || remote.latest_file_date.is_some();
+
+			if (has_archive || has_install_time) && has_remote_file_meta {
+				if archive_names_equal(
+					addon.archive_name.as_deref(),
+					remote.latest_file_name.as_deref(),
+				) {
+					return LocalFreshness::Current;
+				}
+				if remote_file_newer_than_install(
+					remote.latest_file_date.as_deref(),
+					install_time,
+				) {
+					return LocalFreshness::Outdated;
+				}
+				// Archive differs but remote is not newer than install time → hide.
+				return LocalFreshness::Unknown;
+			}
+
+			// Fallback: TOC / archive label vs CF displayName.
 			let remote_ver = remote.latest_version.as_deref();
 			match crate::wow::version::local_covers_remote(
 				addon.archive_name.as_deref(),
@@ -770,8 +858,6 @@ fn local_freshness(addon: &InstalledAddon, remote: &AddonSummary, remote_file: i
 				) {
 					Some(true) => LocalFreshness::Current,
 					Some(false) => LocalFreshness::Outdated,
-					// Cannot compare — do not offer Update (false positives after
-					// manual install are worse than a missing tip until labels match).
 					None => LocalFreshness::Unknown,
 				},
 			}
@@ -1186,6 +1272,8 @@ mod tests {
 			website_url: String::new(),
 			latest_file_id: Some(99),
 			latest_version: None,
+			latest_file_name: None,
+			latest_file_date: None,
 			allow_mod_distribution: None,
 		};
 		assert!(remote_matches_installed(&addon, &item));
@@ -1211,6 +1299,8 @@ mod tests {
 			website_url: String::new(),
 			latest_file_id: Some(1),
 			latest_version: None,
+			latest_file_name: None,
+			latest_file_date: None,
 			allow_mod_distribution: None,
 		};
 		assert!(!remote_matches_installed(&addon, &retail));
@@ -1236,6 +1326,8 @@ mod tests {
 			website_url: String::new(),
 			latest_file_id: None,
 			latest_version: None,
+			latest_file_name: None,
+			latest_file_date: None,
 			allow_mod_distribution: None,
 		};
 		apply_update_flags(&mut addon, &remote);
@@ -1259,8 +1351,22 @@ mod tests {
 			website_url: String::new(),
 			latest_file_id: Some(file_id),
 			latest_version: latest_version.map(|s| s.to_string()),
+			latest_file_name: None,
+			latest_file_date: None,
 			allow_mod_distribution: Some(true),
 		}
+	}
+
+	fn sample_remote_file(
+		file_id: i64,
+		file_name: &str,
+		file_date: &str,
+		display: Option<&str>,
+	) -> AddonSummary {
+		let mut remote = sample_remote(file_id, display.or(Some(file_name)));
+		remote.latest_file_name = Some(file_name.into());
+		remote.latest_file_date = Some(file_date.into());
+		remote
 	}
 
 	#[test]
@@ -1313,33 +1419,61 @@ mod tests {
 	}
 
 	#[test]
-	fn apply_update_flags_api_disabled_behind_still_shows_update() {
-		// Auctionator-style: API distribution off, but local is behind CF —
-		// still show Update (click opens CF dialog); do not forever-hide.
+	fn apply_update_flags_manual_archive_matches_cf_filename() {
+		// Forever Auctionator: manual Auctionator-357.zip == CF Release fileName.
 		let mut addon = sample_installed("Auctionator");
 		addon.file_id = None;
-		addon.version = Some("301".into());
-		let mut remote = sample_remote(99, Some("Auctionator 302"));
+		addon.archive_name = Some("Auctionator-357.zip".into());
+		addon.installed_at = Some("2026-11-29T10:00:00Z".into());
+		let mut remote = sample_remote_file(
+			9879114,
+			"Auctionator-357.zip",
+			"2026-11-28T22:54:17.33Z",
+			Some("357"),
+		);
+		remote.allow_mod_distribution = Some(false);
+		apply_update_flags(&mut addon, &remote);
+		assert!(!addon.has_update);
+		assert_eq!(addon.file_id, Some(9879114));
+	}
+
+	#[test]
+	fn apply_update_flags_manual_older_archive_by_file_date() {
+		// Local zip name differs; CF fileDate is after manual install time → Update.
+		let mut addon = sample_installed("Auctionator");
+		addon.file_id = None;
+		addon.archive_name = Some("Auctionator-356.zip".into());
+		addon.installed_at = Some("2026-11-20T00:00:00Z".into());
+		let mut remote = sample_remote_file(
+			9879114,
+			"Auctionator-357.zip",
+			"2026-11-28T22:54:17.33Z",
+			Some("357"),
+		);
 		remote.allow_mod_distribution = Some(false);
 		apply_update_flags(&mut addon, &remote);
 		assert!(addon.has_update);
-		assert_eq!(addon.remote_file_id, Some(99));
+		assert_eq!(addon.remote_file_id, Some(9879114));
 		assert!(addon.file_id.is_none());
 	}
 
 	#[test]
-	fn apply_update_flags_api_disabled_current_hides_and_pins() {
-		// Manual zip matches CF latest while API distribution stays false →
-		// hide Update and pin file_id so later checks stay quiet.
+	fn apply_update_flags_manual_install_after_file_date_hides() {
+		// Different archive name but install time is after CF fileDate → hide.
 		let mut addon = sample_installed("Auctionator");
 		addon.file_id = None;
-		addon.version = Some("302".into());
-		let mut remote = sample_remote(99, Some("Auctionator 302"));
+		addon.archive_name = Some("Auctionator-356.zip".into());
+		addon.installed_at = Some("2026-11-29T12:00:00Z".into());
+		let mut remote = sample_remote_file(
+			9879114,
+			"Auctionator-357.zip",
+			"2026-11-28T22:54:17.33Z",
+			Some("357"),
+		);
 		remote.allow_mod_distribution = Some(false);
 		apply_update_flags(&mut addon, &remote);
 		assert!(!addon.has_update);
-		assert_eq!(addon.file_id, Some(99));
-		assert!(addon.remote_file_id.is_none());
+		assert!(addon.file_id.is_none());
 	}
 
 	#[test]
@@ -1371,6 +1505,8 @@ mod tests {
 			website_url: "https://www.curseforge.com/wow/addons/weakauras-2".into(),
 			latest_file_id: Some(99),
 			latest_version: Some("3.7.0".into()),
+			latest_file_name: None,
+			latest_file_date: None,
 			allow_mod_distribution: Some(true),
 		};
 		assert!(apply_remote_metadata(&mut addon, &remote));
