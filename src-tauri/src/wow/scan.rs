@@ -525,6 +525,8 @@ fn scan_disk_only(
 		.collect();
 
 	let mut results = Vec::new();
+	// Folders whose TOC declares X-Curse-Project-ID (suite anchors for collapse).
+	let mut toc_anchor_folders = Vec::new();
 	// Last emitted suite-collapsed count so suite children do not bump `n`.
 	let mut progress_count = 0u32;
 	for entry in fs::read_dir(&addons_path).map_err(|e| e.to_string())? {
@@ -552,6 +554,9 @@ fn scan_disk_only(
 		}
 		let meta = crate::wow::toc::read_folder_toc_for_client(&addons_path, &folder_name, &toc_ctx)
 			.unwrap_or_default();
+		if meta.curseforge_project_id.is_some() {
+			toc_anchor_folders.push(folder_name.clone());
+		}
 
 		let tracked = stored_map.get(&folder_name);
 		let raw_title = tracked
@@ -619,7 +624,10 @@ fn scan_disk_only(
 		});
 		// Count suite-collapsed logical addons (list parents), not TOC folders.
 		if let Some(cb) = on_progress {
-			let collapsed = crate::wow::suite::collapse_suite_rows(results.clone());
+			let collapsed = crate::wow::suite::collapse_suite_rows_with_anchors(
+				results.clone(),
+				&toc_anchor_folders,
+			);
 			let count = collapsed.len() as u32;
 			if count > progress_count {
 				let name = collapsed
@@ -636,7 +644,8 @@ fn scan_disk_only(
 		}
 	}
 
-	let mut results = crate::wow::suite::collapse_suite_rows(results);
+	let mut results =
+		crate::wow::suite::collapse_suite_rows_with_anchors(results, &toc_anchor_folders);
 	let _ = crate::wow::suite::sync_suite_flags_to_manifest(&addons_path, &results);
 	results.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
 	Ok(results)
@@ -948,6 +957,20 @@ fn apply_remote_metadata(addon: &mut InstalledAddon, remote: &AddonSummary) -> b
 		}
 	}
 
+	// Child TOCs like DBM-Azeroth omit ## Author — fill from CurseForge.
+	let author_missing = addon
+		.author
+		.as_ref()
+		.map(|a| a.trim().is_empty())
+		.unwrap_or(true);
+	if author_missing {
+		let remote_author = remote.author.trim();
+		if !remote_author.is_empty() && !remote_author.eq_ignore_ascii_case("Unknown") {
+			addon.author = Some(remote_author.to_string());
+			changed = true;
+		}
+	}
+
 	if needs_thumbnail(addon) && !remote.thumbnail_url.trim().is_empty() {
 		addon.thumbnail_url = Some(remote.thumbnail_url.clone());
 		changed = true;
@@ -1022,6 +1045,17 @@ fn upsert_remote_enrichment(stored: &mut crate::types::AddonManifest, addon: &In
 			&& entry.name.as_deref() != Some(addon.title.as_str())
 		{
 			entry.name = Some(addon.title.clone());
+		}
+		let entry_author_missing = entry
+			.author
+			.as_ref()
+			.map(|a| a.trim().is_empty())
+			.unwrap_or(true);
+		if entry_author_missing {
+			if let Some(author) = addon.author.as_ref().map(|a| a.trim()).filter(|a| !a.is_empty())
+			{
+				entry.author = Some(author.to_string());
+			}
 		}
 		// Pin CF file_id after a manual install is confirmed current.
 		if addon.file_id.is_some() && entry.file_id != addon.file_id {
@@ -1606,6 +1640,23 @@ mod tests {
 	}
 
 	#[test]
+	fn apply_remote_metadata_fills_missing_author_from_curseforge() {
+		let mut addon = sample_installed("DBM-Azeroth");
+		addon.title = "<DBM> World Bosses (Vanilla)".into();
+		addon.author = None;
+		addon.curseforge_id = Some(16442);
+		addon.related_folders = vec!["DBM-Azeroth".into(), "DBM-Raids-Vanilla".into()];
+		let mut remote = sample_remote(9767225, Some("DBM-Vanilla_SoD-r837"));
+		remote.id = 16442;
+		remote.slug = "dbm-vanilla".into();
+		remote.name = "DBM - Forever and Vanilla".into();
+		remote.author = "MysticalOS".into();
+		assert!(apply_remote_metadata(&mut addon, &remote));
+		assert_eq!(addon.author.as_deref(), Some("MysticalOS"));
+		assert_eq!(addon.title, "DBM - Forever and Vanilla");
+	}
+
+	#[test]
 	fn apply_remote_metadata_child_primary_without_siblings_uses_cf_title() {
 		// related_folders == [self] (siblings skipped / unlinked) must still
 		// rewrite the child TOC title to the CF suite package name.
@@ -1842,6 +1893,81 @@ mod tests {
 		assert_eq!(list[0].curseforge_id, Some(424242));
 		assert_eq!(list[0].curseforge_slug.as_deref(), Some("solo-addon"));
 		assert_eq!(list[0].file_id, Some(99));
+
+		let _ = fs::remove_dir_all(dir);
+	}
+
+	#[test]
+	fn scan_disk_collapses_orphan_dbm_world_bosses_into_vanilla_suite() {
+		let dir = std::env::temp_dir().join(format!(
+			"wam-scan-dbm-orphan-{}-{}",
+			std::process::id(),
+			std::time::SystemTime::now()
+				.duration_since(std::time::UNIX_EPOCH)
+				.unwrap()
+				.as_nanos()
+		));
+		let _ = fs::remove_dir_all(&dir);
+		let addons = dir.join("AddOns");
+		for (folder, toc) in [
+			(
+				"DBM-Azeroth",
+				"## Interface: 16001\n## Title: |cffffe00a<|r|cffff7d0aDBM|r|cffffe00a>|r |cff69ccf0World Bosses (Vanilla)|r\n## RequiredDeps: DBM-Core\n",
+			),
+			(
+				"DBM-Raids-Vanilla",
+				"## Interface: 16001\n## Title: |cffffe00a<|r|cffff7d0aDBM Mod|r|cffffe00a>|r |cffff6010Raids (Vanilla)|r\n## Author: MysticalOS\n## X-Curse-Project-ID: 16442\n",
+			),
+		] {
+			let path = addons.join(folder);
+			fs::create_dir_all(&path).unwrap();
+			fs::write(path.join(format!("{folder}.toc")), toc).unwrap();
+		}
+		// Parent linked in manifest; child leftover without suite flags / CF id.
+		manifest::upsert(
+			&addons,
+			ManifestAddon {
+				folder_name: "DBM-Raids-Vanilla".into(),
+				curseforge_id: Some(16442),
+				curseforge_slug: Some("dbm-vanilla".into()),
+				file_id: Some(9767225),
+				name: Some("DBM - Forever and Vanilla".into()),
+				author: Some("MysticalOS".into()),
+				summary: None,
+				thumbnail_url: None,
+				categories: vec![],
+				flavors: vec!["Forever".into()],
+				download_count: None,
+				latest_game_version: None,
+				website_url: None,
+				installed_at: Some("2026-11-30T00:00:00Z".into()),
+				updated_at: None,
+				version: Some("r837".into()),
+				install_source: Some("curseforge".into()),
+				archive_name: None,
+				related_folders: vec!["DBM-Raids-Vanilla".into()],
+				is_primary: true,
+			},
+		)
+		.unwrap();
+
+		let install = WowInstall {
+			id: "dbm-orphan".into(),
+			label: "Forever".into(),
+			flavor: "Forever".into(),
+			flavor_key: "forever".into(),
+			install_path: dir.display().to_string(),
+			addons_path: addons.display().to_string(),
+			game_version: Some("1.0.0.16001".into()),
+			game_version_type_id: Some(88568),
+			backup_path: String::new(),
+		};
+		let list = scan_disk_only(&install, None).unwrap();
+		assert_eq!(list.len(), 1, "World Bosses child must fold into DBM suite");
+		assert_eq!(list[0].folder_name, "DBM-Raids-Vanilla");
+		assert_eq!(list[0].curseforge_id, Some(16442));
+		assert!(list[0].related_folders.iter().any(|f| f == "DBM-Azeroth"));
+		assert_eq!(list[0].author.as_deref(), Some("MysticalOS"));
 
 		let _ = fs::remove_dir_all(dir);
 	}

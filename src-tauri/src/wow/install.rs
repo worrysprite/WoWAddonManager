@@ -93,10 +93,23 @@ pub async fn install_addon_with_progress(
 		));
 	}
 
-	let primary = crate::wow::suite::pick_primary_folder(
+	// Prefer TOC X-Curse-Project-ID folders (DBM-Raids-Vanilla over DBM-Azeroth
+	// World Bosses child). CF stamps the same project id on every folder, so
+	// shortest-name fallback would otherwise mark the child as primary.
+	let prefer_project_id: Vec<String> = accepted
+		.iter()
+		.filter(|folder| {
+			crate::wow::toc::read_folder_toc_for_client(&addons_path, folder, &toc_ctx)
+				.and_then(|m| m.curseforge_project_id)
+				.is_some()
+		})
+		.cloned()
+		.collect();
+	let primary = crate::wow::suite::pick_primary_folder_preferring(
 		&accepted,
 		Some(&addon.slug),
 		Some(&addon.name),
+		&prefer_project_id,
 	);
 	let now = Utc::now().to_rfc3339();
 	let thumbnail_url = crate::icon_cache::ensure_cached(Some(addon.id), &addon.thumbnail_url)

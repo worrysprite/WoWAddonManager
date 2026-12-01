@@ -144,6 +144,18 @@ pub fn suite_folders_for(addons_path: &Path, folder_name: &str) -> Vec<String> {
 /// Prefer CurseForge id for the displayed primary; fall back to name/folder
 /// via [`pick_primary_folder`]. Child folders never become separate parents.
 pub fn collapse_suite_rows(addons: Vec<InstalledAddon>) -> Vec<InstalledAddon> {
+	collapse_suite_rows_with_anchors(addons, &[])
+}
+
+/// Like [`collapse_suite_rows`], but prefer `toc_anchor_folders` (TOC
+/// `X-Curse-Project-ID` declarers) when choosing the displayed primary.
+///
+/// CurseForge install stamps the project id onto every extracted folder, so
+/// id presence alone cannot tell `DBM-Raids-Vanilla` from child `DBM-Azeroth`.
+pub fn collapse_suite_rows_with_anchors(
+	addons: Vec<InstalledAddon>,
+	toc_anchor_folders: &[String],
+) -> Vec<InstalledAddon> {
 	if addons.is_empty() {
 		return addons;
 	}
@@ -154,6 +166,9 @@ pub fn collapse_suite_rows(addons: Vec<InstalledAddon>) -> Vec<InstalledAddon> {
 		}
 		return only;
 	}
+
+	let mut addons = addons;
+	link_orphan_suite_children(&mut addons);
 
 	let n = addons.len();
 	let mut parent: Vec<usize> = (0..n).collect();
@@ -257,17 +272,184 @@ pub fn collapse_suite_rows(addons: Vec<InstalledAddon>) -> Vec<InstalledAddon> {
 		let members: Vec<&InstalledAddon> = idxs.iter().map(|&i| &addons[i]).collect();
 		let member_names: HashSet<&str> =
 			members.iter().map(|m| m.folder_name.as_str()).collect();
-		collapsed.push(collapse_component(&members, &member_names, &listed_folders));
+		collapsed.push(collapse_component(
+			&members,
+			&member_names,
+			&listed_folders,
+			toc_anchor_folders,
+		));
 	}
 
 	collapsed.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
 	collapsed
 }
 
+/// Shared brand prefix for multi-folder packs (`DBM-`, `BigWigs-`, …).
+fn suite_brand_prefix(folder: &str) -> Option<&str> {
+	let idx = folder.find('-')?;
+	if idx == 0 {
+		return None;
+	}
+	Some(&folder[..=idx])
+}
+
+fn same_suite_brand(a: &str, b: &str) -> bool {
+	match (suite_brand_prefix(a), suite_brand_prefix(b)) {
+		(Some(pa), Some(pb)) => pa.eq_ignore_ascii_case(pb),
+		_ => false,
+	}
+}
+
+fn score_suite_parent(orphan: &InstalledAddon, parent: &InstalledAddon) -> i32 {
+	let mut score = 0;
+	if parent
+		.related_folders
+		.iter()
+		.any(|f| f.eq_ignore_ascii_case(&orphan.folder_name))
+	{
+		score += 100;
+	}
+	if let (Some(oa), Some(pa)) = (&orphan.archive_name, &parent.archive_name) {
+		if !oa.trim().is_empty() && oa == pa {
+			score += 50;
+		}
+	}
+	if let (Some(ot), Some(pt)) = (&orphan.installed_at, &parent.installed_at) {
+		if !ot.trim().is_empty() && ot == pt {
+			score += 40;
+		}
+	}
+	if parent.related_folders.len() > 1 {
+		score += 10;
+	}
+
+	let parent_blob = format!(
+		"{} {} {}",
+		parent.folder_name,
+		parent.curseforge_slug.as_deref().unwrap_or(""),
+		parent.title
+	)
+	.to_ascii_lowercase();
+	let orphan_blob = format!("{} {}", orphan.folder_name, orphan.title).to_ascii_lowercase();
+	let orphan_looks_content = orphan_blob.contains("vanilla")
+		|| orphan_blob.contains("azeroth")
+		|| orphan_blob.contains("raid")
+		|| orphan_blob.contains("world boss")
+		|| orphan_blob.contains("worldboss");
+	if orphan_looks_content {
+		if parent_blob.contains("vanilla")
+			|| parent_blob.contains("forever")
+			|| parent_blob.contains("raid")
+		{
+			score += 15;
+		}
+		if parent.folder_name.eq_ignore_ascii_case("DBM-Core")
+			|| parent_blob.contains("dbm-core")
+		{
+			score -= 20;
+		}
+	}
+	score
+}
+
+/// Attach id-less suite modules (e.g. `DBM-Azeroth` World Bosses) to the matching
+/// CF-bound parent when `related_folders` was lost / never stamped on the child.
+fn link_orphan_suite_children(addons: &mut [InstalledAddon]) {
+	let parents: Vec<usize> = addons
+		.iter()
+		.enumerate()
+		.filter(|(_, a)| a.curseforge_id.is_some())
+		.map(|(i, _)| i)
+		.collect();
+	if parents.is_empty() {
+		return;
+	}
+
+	let orphan_idxs: Vec<usize> = addons
+		.iter()
+		.enumerate()
+		.filter(|(_, a)| a.curseforge_id.is_none() && a.related_folders.len() <= 1)
+		.map(|(i, _)| i)
+		.collect();
+
+	for oi in orphan_idxs {
+		let orphan_folder = addons[oi].folder_name.clone();
+		let mut best: Option<(usize, i32)> = None;
+		let mut tied = false;
+		for &pi in &parents {
+			if !same_suite_brand(&orphan_folder, &addons[pi].folder_name) {
+				continue;
+			}
+			// Do not attach across distinct CF projects that already disagree.
+			if let (Some(oid), Some(pid)) = (addons[oi].curseforge_id, addons[pi].curseforge_id) {
+				if oid != pid {
+					continue;
+				}
+			}
+			let score = score_suite_parent(&addons[oi], &addons[pi]);
+			if score <= 0 {
+				continue;
+			}
+			match best {
+				None => {
+					best = Some((pi, score));
+					tied = false;
+				}
+				Some((_, best_score)) if score > best_score => {
+					best = Some((pi, score));
+					tied = false;
+				}
+				Some((_, best_score)) if score == best_score => {
+					tied = true;
+				}
+				_ => {}
+			}
+		}
+		if tied {
+			continue;
+		}
+		let Some((pi, _)) = best else {
+			continue;
+		};
+
+		let parent_id = addons[pi].curseforge_id;
+		let parent_slug = addons[pi].curseforge_slug.clone();
+		let mut related = addons[pi].related_folders.clone();
+		if related.is_empty() {
+			related.push(addons[pi].folder_name.clone());
+		}
+		if !related
+			.iter()
+			.any(|f| f.eq_ignore_ascii_case(&orphan_folder))
+		{
+			related.push(orphan_folder.clone());
+		}
+		if let Some(existing) = addons[oi].related_folders.first() {
+			if !related.iter().any(|f| f.eq_ignore_ascii_case(existing)) {
+				related.push(existing.clone());
+			}
+		}
+		related.sort();
+		related.dedup();
+
+		addons[oi].curseforge_id = parent_id;
+		if addons[oi].curseforge_slug.is_none() {
+			addons[oi].curseforge_slug = parent_slug.clone();
+		}
+		addons[oi].related_folders = related.clone();
+		addons[oi].is_primary = false;
+		addons[pi].related_folders = related;
+		if addons[pi].curseforge_slug.is_none() {
+			addons[pi].curseforge_slug = parent_slug;
+		}
+	}
+}
+
 fn collapse_component(
 	members: &[&InstalledAddon],
 	member_names: &HashSet<&str>,
 	listed_folders: &HashSet<&str>,
+	toc_anchor_folders: &[String],
 ) -> InstalledAddon {
 	debug_assert!(!members.is_empty());
 	if members.len() == 1 {
@@ -311,26 +493,64 @@ fn collapse_component(
 			None
 		}
 	});
-	// Folders that carry a CurseForge id (usually from TOC X-Curse-Project-ID).
+	// Prefer TOC X-Curse-Project-ID declarers when known. CF install stamps the
+	// same id onto every folder, so stamped id alone wrongly keeps DBM-Azeroth.
+	let toc_anchors: Vec<String> = members
+		.iter()
+		.filter(|m| {
+			toc_anchor_folders
+				.iter()
+				.any(|a| a.eq_ignore_ascii_case(&m.folder_name))
+		})
+		.map(|m| m.folder_name.clone())
+		.collect();
 	let id_folders: Vec<String> = members
 		.iter()
 		.filter(|m| m.curseforge_id.is_some())
 		.map(|m| m.folder_name.clone())
 		.collect();
+	// Without TOC anchors: prefer id-bearing members that have an author
+	// (packager parents like DBM-Raids-Vanilla; children like DBM-Azeroth omit it).
+	let authored_id_folders: Vec<String> = members
+		.iter()
+		.filter(|m| {
+			m.curseforge_id.is_some()
+				&& m.author
+					.as_ref()
+					.map(|a| !a.trim().is_empty())
+					.unwrap_or(false)
+		})
+		.map(|m| m.folder_name.clone())
+		.collect();
+	let prefer_owned: Vec<String> = if !toc_anchors.is_empty() {
+		toc_anchors
+	} else if !authored_id_folders.is_empty() {
+		authored_id_folders
+	} else {
+		id_folders.clone()
+	};
+	let prefer = prefer_owned.as_slice();
 	let marked_primary = members.iter().find(|m| m.is_primary);
-	// Manual DBM-Vanilla_SoD: install marked DBM-Azeroth (no id) as primary.
-	// Prefer a sibling that has the project id so Update resolves 16442, not
-	// a name search for 「DBM-Azeroth」.
+	let preferred = pick_primary_folder_preferring(
+		&member_folders,
+		slug.as_deref(),
+		name.as_deref(),
+		prefer,
+	);
+	// Manual DBM-Vanilla_SoD / CF stamp: ignore a marked child when TOC anchors
+	// (or authored parents) point elsewhere.
 	let primary_name = match marked_primary {
-		Some(m) if m.curseforge_id.is_some() || id_folders.is_empty() => {
+		Some(m) if prefer.iter().any(|f| f == &m.folder_name) => {
+			if prefer.len() == 1 || m.folder_name == preferred {
+				m.folder_name.clone()
+			} else {
+				preferred
+			}
+		}
+		Some(m) if prefer.is_empty() && (m.curseforge_id.is_some() || id_folders.is_empty()) => {
 			m.folder_name.clone()
 		}
-		Some(_) | None => pick_primary_folder_preferring(
-			&member_folders,
-			slug.as_deref(),
-			name.as_deref(),
-			&id_folders,
-		),
+		Some(_) | None => preferred,
 	};
 
 	let mut primary = members
@@ -346,6 +566,15 @@ fn collapse_component(
 	}
 	if primary.curseforge_slug.is_none() {
 		primary.curseforge_slug = members.iter().find_map(|m| m.curseforge_slug.clone());
+	}
+	if primary.author.as_ref().map(|a| a.trim().is_empty()).unwrap_or(true) {
+		primary.author = members.iter().find_map(|m| {
+			m.author
+				.as_ref()
+				.map(|a| a.trim())
+				.filter(|a| !a.is_empty())
+				.map(|a| a.to_string())
+		});
 	}
 	if primary.thumbnail_url.as_ref().map(|u| u.is_empty()).unwrap_or(true) {
 		primary.thumbnail_url = members.iter().find_map(|m| m.thumbnail_url.clone());
@@ -657,5 +886,195 @@ mod tests {
 		assert_eq!(collapsed[0].folder_name, "DBM-Raids-Vanilla");
 		assert_eq!(collapsed[0].curseforge_id, Some(16442));
 		assert_eq!(collapsed[0].related_folders.len(), 2);
+	}
+
+	#[test]
+	fn collapse_prefers_toc_anchor_when_cf_stamped_child_marked_primary() {
+		// CF install stamps 16442 on every folder and may mark shortest
+		// DBM-Azeroth as primary. TOC anchor is DBM-Raids-Vanilla.
+		let rows = vec![
+			sample(
+				"DBM-Azeroth",
+				"<DBM> World Bosses (Vanilla)",
+				Some(16442),
+				vec!["DBM-Azeroth", "DBM-Raids-Vanilla"],
+				true,
+				None,
+			),
+			sample(
+				"DBM-Raids-Vanilla",
+				"<DBM Mod> Raids (Vanilla)",
+				Some(16442),
+				vec!["DBM-Azeroth", "DBM-Raids-Vanilla"],
+				false,
+				None,
+			),
+		];
+		let collapsed = collapse_suite_rows_with_anchors(
+			rows,
+			&["DBM-Raids-Vanilla".into()],
+		);
+		assert_eq!(collapsed.len(), 1);
+		assert_eq!(collapsed[0].folder_name, "DBM-Raids-Vanilla");
+		assert!(collapsed[0]
+			.related_folders
+			.iter()
+			.any(|f| f == "DBM-Azeroth"));
+	}
+
+	#[test]
+	fn collapse_attaches_orphan_world_bosses_to_vanilla_suite() {
+		// Leftover DBM-Azeroth (no id / related) next to CF-bound Raids.
+		let rows = vec![
+			InstalledAddon {
+				folder_name: "DBM-Azeroth".into(),
+				title: "<DBM> World Bosses (Vanilla)".into(),
+				author: None,
+				notes: None,
+				interface_version: None,
+				version: None,
+				curseforge_id: None,
+				curseforge_slug: None,
+				file_id: None,
+				thumbnail_url: None,
+				categories: vec![],
+				installed_at: None,
+				updated_at: None,
+				download_count: None,
+				latest_game_version: None,
+				flavors: vec![],
+				has_update: false,
+				remote_version: None,
+				remote_file_id: None,
+				website_url: None,
+				related_folders: vec!["DBM-Azeroth".into()],
+				is_primary: true,
+				archive_name: None,
+			},
+			sample(
+				"DBM-Raids-Vanilla",
+				"DBM - Forever and Vanilla",
+				Some(16442),
+				vec!["DBM-Raids-Vanilla"],
+				true,
+				None,
+			),
+		];
+		let collapsed = collapse_suite_rows(rows);
+		assert_eq!(collapsed.len(), 1, "World Bosses must not be a separate row");
+		assert_eq!(collapsed[0].folder_name, "DBM-Raids-Vanilla");
+		assert_eq!(collapsed[0].curseforge_id, Some(16442));
+		assert!(collapsed[0]
+			.related_folders
+			.iter()
+			.any(|f| f == "DBM-Azeroth"));
+		assert!(collapsed.iter().all(|a| a.folder_name != "DBM-Azeroth"));
+	}
+
+	#[test]
+	fn collapse_does_not_attach_world_bosses_to_dbm_core_when_vanilla_present() {
+		let rows = vec![
+			InstalledAddon {
+				folder_name: "DBM-Azeroth".into(),
+				title: "<DBM> World Bosses (Vanilla)".into(),
+				author: None,
+				notes: None,
+				interface_version: None,
+				version: None,
+				curseforge_id: None,
+				curseforge_slug: None,
+				file_id: None,
+				thumbnail_url: None,
+				categories: vec![],
+				installed_at: None,
+				updated_at: None,
+				download_count: None,
+				latest_game_version: None,
+				flavors: vec![],
+				has_update: false,
+				remote_version: None,
+				remote_file_id: None,
+				website_url: None,
+				related_folders: vec!["DBM-Azeroth".into()],
+				is_primary: true,
+				archive_name: None,
+			},
+			sample(
+				"DBM-Core",
+				"Deadly Boss Mods",
+				Some(8814),
+				vec!["DBM-Core", "DBM-StatusBarTimers"],
+				true,
+				None,
+			),
+			sample(
+				"DBM-Raids-Vanilla",
+				"DBM - Forever and Vanilla",
+				Some(16442),
+				vec!["DBM-Raids-Vanilla"],
+				true,
+				None,
+			),
+		];
+		let collapsed = collapse_suite_rows(rows);
+		let raids = collapsed
+			.iter()
+			.find(|a| a.folder_name == "DBM-Raids-Vanilla")
+			.expect("Raids suite");
+		assert!(raids.related_folders.iter().any(|f| f == "DBM-Azeroth"));
+		let core = collapsed
+			.iter()
+			.find(|a| a.folder_name == "DBM-Core")
+			.expect("Core suite");
+		assert!(core.related_folders.iter().all(|f| f != "DBM-Azeroth"));
+	}
+
+	#[test]
+	fn collapse_inherits_author_from_suite_sibling() {
+		let rows = vec![
+			InstalledAddon {
+				folder_name: "DBM-Azeroth".into(),
+				title: "World Bosses (Vanilla)".into(),
+				author: None,
+				notes: None,
+				interface_version: None,
+				version: None,
+				curseforge_id: None,
+				curseforge_slug: None,
+				file_id: None,
+				thumbnail_url: None,
+				categories: vec![],
+				installed_at: None,
+				updated_at: None,
+				download_count: None,
+				latest_game_version: None,
+				flavors: vec![],
+				has_update: false,
+				remote_version: None,
+				remote_file_id: None,
+				website_url: None,
+				related_folders: vec!["DBM-Azeroth", "DBM-Raids-Vanilla"]
+					.into_iter()
+					.map(String::from)
+					.collect(),
+				is_primary: true,
+				archive_name: None,
+			},
+			InstalledAddon {
+				author: Some("MysticalOS".into()),
+				..sample(
+					"DBM-Raids-Vanilla",
+					"Raids (Vanilla)",
+					Some(16442),
+					vec!["DBM-Azeroth", "DBM-Raids-Vanilla"],
+					false,
+					None,
+				)
+			},
+		];
+		let collapsed = collapse_suite_rows(rows);
+		assert_eq!(collapsed.len(), 1);
+		assert_eq!(collapsed[0].folder_name, "DBM-Raids-Vanilla");
+		assert_eq!(collapsed[0].author.as_deref(), Some("MysticalOS"));
 	}
 }
