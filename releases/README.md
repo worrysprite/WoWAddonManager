@@ -17,6 +17,7 @@
 下载（最新）：https://github.com/worrysprite/WoWAddonManager/releases/latest
 
 ## 1.9.2 更新
+- 修复：Forever DBM 合集优先 TOC `X-Curse-Project-ID` 为父项（含 CF 全目录盖章场景），扫描折叠优选 TOC anchor / 有 Author 的 id 目录；富化与兄弟 TOC 回填缺失作者；手动多目录安装时若 TOC 项目 id 唯一则盖到全部 accepted 文件夹。不按文件夹品牌前缀猜合集
 - 修复：从备份恢复 Interface 后已安装列表图标丢失。现会重新读取 `wow-addon-manager.json` 中的 CF 缩略图；失效的本地图标路径会经图标缓存/`cf-{id}` 修复或清空后由后台富化重新拉取；新安装写入清单的缩略图改为可移植的 CDN 地址
 
 ## 1.9.1 更新
