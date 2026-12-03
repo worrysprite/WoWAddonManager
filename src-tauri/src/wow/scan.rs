@@ -182,6 +182,9 @@ pub fn refresh_local_cache(install: &WowInstall) -> Result<Vec<InstalledAddon>, 
 		.collect();
 
 	let mut results = scan_disk_only(install, None)?;
+	// Manifest may still hold machine-local icon paths from older installs;
+	// heal via %AppData%/icons/cf-{id} or clear dead paths before merge/enrich.
+	crate::icon_cache::heal_installed_thumbnails(&mut results);
 	for addon in &mut results {
 		if let Some(prev) = prev_map.get(&addon.folder_name) {
 			// Keep prior update flags / icons when the installed file + version
@@ -192,7 +195,7 @@ pub fn refresh_local_cache(install: &WowInstall) -> Result<Vec<InstalledAddon>, 
 				addon.remote_version = prev.remote_version.clone();
 				addon.remote_file_id = prev.remote_file_id;
 			}
-			if addon.thumbnail_url.as_ref().map(|u| u.is_empty()).unwrap_or(true) {
+			if needs_thumbnail(addon) {
 				addon.thumbnail_url = prev.thumbnail_url.clone();
 			}
 			// Do not re-apply a previous wrong CurseForge id over a TOC-corrected one.
@@ -216,6 +219,11 @@ pub fn refresh_local_cache(install: &WowInstall) -> Result<Vec<InstalledAddon>, 
 
 	let mut stored = manifest::load(&addons_path);
 	if sync_curseforge_ids_from_scan(&mut stored, &results) {
+		let _ = manifest::save(&addons_path, &stored);
+	}
+	// Rewrite portable CDN / healed paths into the on-disk manifest when the
+	// restored JSON still had dead absolute icon paths.
+	if sync_usable_thumbnails_to_manifest(&mut stored, &results) {
 		let _ = manifest::save(&addons_path, &stored);
 	}
 
@@ -374,6 +382,7 @@ fn scan_local_installed(
 
 	results = crate::wow::suite::collapse_suite_rows(results);
 	let _ = crate::wow::suite::sync_suite_flags_to_manifest(&addons_path, &results);
+	crate::icon_cache::heal_installed_thumbnails(&mut results);
 
 	// Keep prior update badges / icons until background enrich finishes.
 	if let Some(previous) = load_scan_cache(install) {
@@ -728,11 +737,60 @@ fn remote_matches_installed(addon: &InstalledAddon, item: &AddonSummary) -> bool
 }
 
 fn needs_thumbnail(addon: &InstalledAddon) -> bool {
-	addon
-		.thumbnail_url
-		.as_ref()
-		.map(|u| u.trim().is_empty())
-		.unwrap_or(true)
+	// Empty, or a dead absolute local path left in wow-addon-manager.json from a
+	// prior machine / cleared icons folder — treat as missing so CF enrich can
+	// refill a portable CDN URL (and so prev-cache / cf-{id} heal can apply).
+	crate::icon_cache::resolve_thumbnail_url(
+		addon.curseforge_id,
+		addon.thumbnail_url.as_deref(),
+	)
+	.is_none()
+}
+
+fn manifest_thumbnail_unusable(url: &Option<String>) -> bool {
+	match url.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
+		None => true,
+		Some(u) => !crate::icon_cache::thumbnail_is_usable(u),
+	}
+}
+
+/// Persist healed / enriched thumbnails back into AddOns/wow-addon-manager.json
+/// when the stored value is empty or a dead local path.
+fn sync_usable_thumbnails_to_manifest(
+	stored: &mut crate::types::AddonManifest,
+	addons: &[InstalledAddon],
+) -> bool {
+	let mut dirty = false;
+	for addon in addons {
+		let Some(url) = addon
+			.thumbnail_url
+			.as_deref()
+			.map(str::trim)
+			.filter(|u| !u.is_empty())
+		else {
+			continue;
+		};
+		// Prefer portable CDN in the manifest; skip writing machine-local paths.
+		if !url.starts_with("http://") && !url.starts_with("https://") {
+			continue;
+		}
+		if let Some(entry) = stored
+			.addons
+			.iter_mut()
+			.find(|a| a.folder_name == addon.folder_name)
+		{
+			if manifest_thumbnail_unusable(&entry.thumbnail_url)
+				|| entry.thumbnail_url.as_deref() != Some(url)
+			{
+				entry.thumbnail_url = Some(url.to_string());
+				dirty = true;
+			}
+		}
+	}
+	if dirty {
+		stored.version = 1;
+	}
+	dirty
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1014,8 +1072,20 @@ fn upsert_remote_enrichment(stored: &mut crate::types::AddonManifest, addon: &In
 		.iter_mut()
 		.find(|a| a.folder_name == addon.folder_name)
 	{
-		if entry.thumbnail_url.as_ref().map(|u| u.is_empty()).unwrap_or(true) {
-			entry.thumbnail_url = addon.thumbnail_url.clone();
+		// Replace empty or dead local icon paths. Prefer CDN when the in-memory
+		// row still has one (enrich runs before localize).
+		let incoming = addon
+			.thumbnail_url
+			.as_deref()
+			.map(str::trim)
+			.filter(|u| !u.is_empty());
+		if let Some(url) = incoming {
+			let incoming_remote = url.starts_with("http://") || url.starts_with("https://");
+			if manifest_thumbnail_unusable(&entry.thumbnail_url)
+				|| (incoming_remote && entry.thumbnail_url.as_deref() != Some(url))
+			{
+				entry.thumbnail_url = Some(url.to_string());
+			}
 		}
 		// Keep display name in sync when enrich rewrote TOC → CF package title.
 		if !addon.title.trim().is_empty()
@@ -1554,6 +1624,16 @@ mod tests {
 		apply_update_flags(&mut addon, &remote);
 		assert!(!addon.has_update);
 		assert!(addon.file_id.is_none());
+	}
+
+	#[test]
+	fn needs_thumbnail_treats_dead_local_path_as_missing() {
+		let mut addon = sample_installed("DeadThumb");
+		addon.curseforge_id = Some(55);
+		addon.thumbnail_url = Some("/tmp/wam-missing-thumb-should-not-exist.png".into());
+		assert!(needs_thumbnail(&addon));
+		addon.thumbnail_url = Some("https://cdn.example/ok.png".into());
+		assert!(!needs_thumbnail(&addon));
 	}
 
 	#[test]
