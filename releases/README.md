@@ -1,6 +1,6 @@
 # Windows 预编译包
 
-当前版本：**1.9.1**
+当前版本：**1.9.2**
 
 - 安装包（推荐，支持应用内自动更新）：见 [GitHub Releases](https://github.com/worrysprite/WoWAddonManager/releases/latest) 中的 `*-setup.exe`
 - 便携版：同页的 `WoW-Addon-Manager.exe`（需手动下载替换）
@@ -15,6 +15,9 @@
 - 仓库 Secrets 需配置 `TAURI_SIGNING_PRIVATE_KEY`（可选 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`）。
 
 下载（最新）：https://github.com/worrysprite/WoWAddonManager/releases/latest
+
+## 1.9.2 更新
+- 修复：从备份恢复 Interface 后已安装列表图标丢失。现会重新读取 `wow-addon-manager.json` 中的 CF 缩略图；失效的本地图标路径会经图标缓存/`cf-{id}` 修复或清空后由后台富化重新拉取；新安装写入清单的缩略图改为可移植的 CDN 地址
 
 ## 1.9.1 更新
 - 修复：Forever（无限）上手动安装最新 `DBM-Vanilla_SoD` 后仍显示 Update；安装成功提示与列表误用子 TOC 标题。现只取合集父项，toast/列表用 CurseForge 包名「DBM - Forever and Vanilla」（`related_folders == [self]` 时也会改写），并写回 manifest；文案由「已手动安装」改为「已安装」

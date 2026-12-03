@@ -112,12 +112,13 @@ pub async fn install_addon_with_progress(
 		&prefer_project_id,
 	);
 	let now = Utc::now().to_rfc3339();
-	let thumbnail_url = crate::icon_cache::ensure_cached(Some(addon.id), &addon.thumbnail_url)
-		.await
-		.or_else(|| {
-			let trimmed = addon.thumbnail_url.trim();
-			(!trimmed.is_empty()).then(|| trimmed.to_string())
-		});
+	// Warm the local icon cache for immediate UI, but persist the portable CDN
+	// URL in wow-addon-manager.json so backup/restore still has thumbnails.
+	let _ = crate::icon_cache::ensure_cached(Some(addon.id), &addon.thumbnail_url).await;
+	let thumbnail_url = {
+		let trimmed = addon.thumbnail_url.trim();
+		(!trimmed.is_empty()).then(|| trimmed.to_string())
+	};
 
 	for folder in &accepted {
 		let entry = ManifestAddon {

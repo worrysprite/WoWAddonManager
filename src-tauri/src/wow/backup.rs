@@ -523,7 +523,7 @@ mod tests {
 				name: Some("From Backup".into()),
 				author: None,
 				summary: None,
-				thumbnail_url: None,
+				thumbnail_url: Some("https://cdn.example/from-backup.png".into()),
 				categories: vec![],
 				flavors: vec![],
 				download_count: None,
@@ -565,7 +565,92 @@ mod tests {
 		assert_eq!(list.len(), 1);
 		assert_eq!(list[0].folder_name, "FromBackup");
 		assert_eq!(list[0].curseforge_id, Some(99));
+		assert_eq!(
+			list[0].thumbnail_url.as_deref(),
+			Some("https://cdn.example/from-backup.png"),
+			"post-restore refresh must re-read CF thumbnail from wow-addon-manager.json"
+		);
 
+		let _ = fs::remove_dir_all(root);
+	}
+
+	#[test]
+	fn restore_refresh_heals_dead_local_thumbnail_via_icon_cache() {
+		use crate::types::{ManifestAddon, WowInstall};
+		use crate::wow::manifest;
+
+		let root = std::env::temp_dir().join(format!("wam-restore-heal-{}", stamp()));
+		let client = root.join("client");
+		let backup = root.join("backup");
+		let _ = fs::remove_dir_all(&root);
+		let client_addons = client.join("Interface/AddOns");
+		let backup_addons = backup.join("Interface/AddOns");
+		fs::create_dir_all(backup_addons.join("Healed")).unwrap();
+		fs::write(
+			backup_addons.join("Healed/Healed.toc"),
+			"## Interface: 110207\n## Title: Healed\n",
+		)
+		.unwrap();
+
+		let icons = crate::icon_cache::icons_dir().expect("icons dir");
+		let cached = icons.join("cf-777.png");
+		fs::write(&cached, b"icon").unwrap();
+		let dead = root.join("missing-icon.png");
+
+		manifest::upsert(
+			&backup_addons,
+			ManifestAddon {
+				folder_name: "Healed".into(),
+				curseforge_id: Some(777),
+				curseforge_slug: Some("healed".into()),
+				file_id: Some(1),
+				name: Some("Healed".into()),
+				author: None,
+				summary: None,
+				thumbnail_url: Some(dead.display().to_string()),
+				categories: vec![],
+				flavors: vec![],
+				download_count: None,
+				latest_game_version: None,
+				website_url: None,
+				installed_at: None,
+				updated_at: None,
+				version: Some("1.0".into()),
+				install_source: Some("curseforge".into()),
+				archive_name: None,
+				related_folders: vec!["Healed".into()],
+				is_primary: true,
+			},
+		)
+		.unwrap();
+
+		mirror_tree(
+			&backup.join("Interface"),
+			&client.join("Interface"),
+			&mut noop,
+		)
+		.unwrap();
+
+		let install = WowInstall {
+			id: format!("restore-heal-{}", stamp()),
+			label: "Test".into(),
+			flavor: "Retail".into(),
+			flavor_key: "retail".into(),
+			install_path: client.display().to_string(),
+			addons_path: client_addons.display().to_string(),
+			game_version: None,
+			game_version_type_id: None,
+			backup_path: String::new(),
+		};
+		let list = scan::refresh_local_cache(&install).unwrap();
+		assert_eq!(list.len(), 1);
+		assert_eq!(
+			list[0].thumbnail_url.as_deref(),
+			Some(cached.to_string_lossy().as_ref()),
+			"dead local path in restored JSON should heal via cf-{{id}} icon cache"
+		);
+
+		let _ = fs::remove_file(cached);
 		let _ = fs::remove_dir_all(root);
 	}
 

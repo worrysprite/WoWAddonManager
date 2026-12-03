@@ -25,6 +25,57 @@ fn is_local_file(url: &str) -> bool {
 	path.is_absolute() && path.is_file()
 }
 
+/// True when `url` can be shown as-is (remote CDN or an existing local file).
+pub fn thumbnail_is_usable(url: &str) -> bool {
+	let url = url.trim();
+	if url.is_empty() {
+		return false;
+	}
+	is_remote_url(url) || is_local_file(url)
+}
+
+/// Resolve a thumbnail to a usable URL.
+///
+/// - Remote CDN → kept (caller may download later).
+/// - Existing local file → kept.
+/// - Dead local path / empty → fall back to `%AppData%/icons/cf-{id}.*` when known.
+pub fn resolve_thumbnail_url(mod_id: Option<i64>, url: Option<&str>) -> Option<String> {
+	let trimmed = url.map(str::trim).filter(|u| !u.is_empty());
+	if let Some(url) = trimmed {
+		if is_remote_url(url) || is_local_file(url) {
+			return Some(url.to_string());
+		}
+	}
+	let id = mod_id?;
+	let existing = existing_cached_file(&format!("cf-{id}"))?;
+	Some(existing.to_string_lossy().into_owned())
+}
+
+/// Heal in-memory installed rows: recover dead local paths via `cf-{id}` cache,
+/// or clear irreparable dead paths so CF enrich can refill from the CDN.
+pub fn heal_installed_thumbnails(addons: &mut [InstalledAddon]) {
+	for addon in addons.iter_mut() {
+		match resolve_thumbnail_url(addon.curseforge_id, addon.thumbnail_url.as_deref()) {
+			Some(resolved) => {
+				if addon.thumbnail_url.as_deref() != Some(resolved.as_str()) {
+					addon.thumbnail_url = Some(resolved);
+				}
+			}
+			None => {
+				if addon
+					.thumbnail_url
+					.as_ref()
+					.is_some_and(|u| !u.trim().is_empty())
+				{
+					// Dead local (or other unusable) path — clear so needs_thumbnail
+					// / CF enrich can restore a portable CDN URL.
+					addon.thumbnail_url = None;
+				}
+			}
+		}
+	}
+}
+
 fn cache_stem(mod_id: Option<i64>, url: &str) -> String {
 	if let Some(id) = mod_id {
 		return format!("cf-{id}");
@@ -142,6 +193,7 @@ pub async fn ensure_cached(mod_id: Option<i64>, url: &str) -> Option<String> {
 }
 
 pub async fn localize_installed_thumbnails(addons: &mut [InstalledAddon]) {
+	heal_installed_thumbnails(addons);
 	for addon in addons.iter_mut() {
 		let Some(url) = addon.thumbnail_url.clone() else {
 			continue;
@@ -186,5 +238,60 @@ mod tests {
 			extension_from_url_or_content_type("https://x/a.webp?x=1", None),
 			"webp"
 		);
+	}
+
+	#[test]
+	fn thumbnail_usable_accepts_remote_rejects_dead_local() {
+		assert!(thumbnail_is_usable("https://cdn.example/a.png"));
+		assert!(!thumbnail_is_usable(""));
+		assert!(!thumbnail_is_usable("/tmp/wow-addon-manager-missing-icon.png"));
+	}
+
+	#[test]
+	fn resolve_thumbnail_recovers_cf_cache_for_dead_local() {
+		let dir = icons_dir().expect("icons dir");
+		let path = dir.join("cf-424242.png");
+		fs::write(&path, b"fake").unwrap();
+		let dead = dir.join("missing-dead.png");
+		let resolved = resolve_thumbnail_url(
+			Some(424242),
+			Some(dead.to_string_lossy().as_ref()),
+		);
+		assert_eq!(
+			resolved.as_deref(),
+			Some(path.to_string_lossy().as_ref())
+		);
+		let _ = fs::remove_file(path);
+	}
+
+	#[test]
+	fn heal_clears_dead_local_without_cache() {
+		let mut addon = InstalledAddon {
+			folder_name: "X".into(),
+			title: "X".into(),
+			author: None,
+			notes: None,
+			interface_version: None,
+			version: None,
+			curseforge_id: Some(1),
+			curseforge_slug: None,
+			file_id: None,
+			thumbnail_url: Some("/tmp/definitely-missing-wam-icon.png".into()),
+			categories: vec![],
+			installed_at: None,
+			updated_at: None,
+			download_count: None,
+			latest_game_version: None,
+			flavors: vec![],
+			has_update: false,
+			remote_version: None,
+			remote_file_id: None,
+			website_url: None,
+			related_folders: vec![],
+			is_primary: false,
+			archive_name: None,
+		};
+		heal_installed_thumbnails(std::slice::from_mut(&mut addon));
+		assert!(addon.thumbnail_url.is_none());
 	}
 }
