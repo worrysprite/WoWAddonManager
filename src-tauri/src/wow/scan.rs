@@ -525,6 +525,8 @@ fn scan_disk_only(
 		.collect();
 
 	let mut results = Vec::new();
+	// Folders whose TOC declares X-Curse-Project-ID (suite anchors for collapse).
+	let mut toc_anchor_folders = Vec::new();
 	// Last emitted suite-collapsed count so suite children do not bump `n`.
 	let mut progress_count = 0u32;
 	for entry in fs::read_dir(&addons_path).map_err(|e| e.to_string())? {
@@ -552,6 +554,9 @@ fn scan_disk_only(
 		}
 		let meta = crate::wow::toc::read_folder_toc_for_client(&addons_path, &folder_name, &toc_ctx)
 			.unwrap_or_default();
+		if meta.curseforge_project_id.is_some() {
+			toc_anchor_folders.push(folder_name.clone());
+		}
 
 		let tracked = stored_map.get(&folder_name);
 		let raw_title = tracked
@@ -619,7 +624,10 @@ fn scan_disk_only(
 		});
 		// Count suite-collapsed logical addons (list parents), not TOC folders.
 		if let Some(cb) = on_progress {
-			let collapsed = crate::wow::suite::collapse_suite_rows(results.clone());
+			let collapsed = crate::wow::suite::collapse_suite_rows_with_anchors(
+				results.clone(),
+				&toc_anchor_folders,
+			);
 			let count = collapsed.len() as u32;
 			if count > progress_count {
 				let name = collapsed
@@ -636,7 +644,8 @@ fn scan_disk_only(
 		}
 	}
 
-	let mut results = crate::wow::suite::collapse_suite_rows(results);
+	let mut results =
+		crate::wow::suite::collapse_suite_rows_with_anchors(results, &toc_anchor_folders);
 	let _ = crate::wow::suite::sync_suite_flags_to_manifest(&addons_path, &results);
 	results.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
 	Ok(results)
@@ -948,6 +957,20 @@ fn apply_remote_metadata(addon: &mut InstalledAddon, remote: &AddonSummary) -> b
 		}
 	}
 
+	// Child TOCs like DBM-Azeroth omit ## Author — fill from CurseForge.
+	let author_missing = addon
+		.author
+		.as_ref()
+		.map(|a| a.trim().is_empty())
+		.unwrap_or(true);
+	if author_missing {
+		let remote_author = remote.author.trim();
+		if !remote_author.is_empty() && !remote_author.eq_ignore_ascii_case("Unknown") {
+			addon.author = Some(remote_author.to_string());
+			changed = true;
+		}
+	}
+
 	if needs_thumbnail(addon) && !remote.thumbnail_url.trim().is_empty() {
 		addon.thumbnail_url = Some(remote.thumbnail_url.clone());
 		changed = true;
@@ -1022,6 +1045,17 @@ fn upsert_remote_enrichment(stored: &mut crate::types::AddonManifest, addon: &In
 			&& entry.name.as_deref() != Some(addon.title.as_str())
 		{
 			entry.name = Some(addon.title.clone());
+		}
+		let entry_author_missing = entry
+			.author
+			.as_ref()
+			.map(|a| a.trim().is_empty())
+			.unwrap_or(true);
+		if entry_author_missing {
+			if let Some(author) = addon.author.as_ref().map(|a| a.trim()).filter(|a| !a.is_empty())
+			{
+				entry.author = Some(author.to_string());
+			}
 		}
 		// Pin CF file_id after a manual install is confirmed current.
 		if addon.file_id.is_some() && entry.file_id != addon.file_id {
@@ -1602,6 +1636,23 @@ mod tests {
 		remote.slug = "dbm-vanilla".into();
 		remote.name = "DBM - Forever and Vanilla".into();
 		assert!(apply_remote_metadata(&mut addon, &remote));
+		assert_eq!(addon.title, "DBM - Forever and Vanilla");
+	}
+
+	#[test]
+	fn apply_remote_metadata_fills_missing_author_from_curseforge() {
+		let mut addon = sample_installed("DBM-Azeroth");
+		addon.title = "<DBM> World Bosses (Vanilla)".into();
+		addon.author = None;
+		addon.curseforge_id = Some(16442);
+		addon.related_folders = vec!["DBM-Azeroth".into(), "DBM-Raids-Vanilla".into()];
+		let mut remote = sample_remote(9767225, Some("DBM-Vanilla_SoD-r837"));
+		remote.id = 16442;
+		remote.slug = "dbm-vanilla".into();
+		remote.name = "DBM - Forever and Vanilla".into();
+		remote.author = "MysticalOS".into();
+		assert!(apply_remote_metadata(&mut addon, &remote));
+		assert_eq!(addon.author.as_deref(), Some("MysticalOS"));
 		assert_eq!(addon.title, "DBM - Forever and Vanilla");
 	}
 

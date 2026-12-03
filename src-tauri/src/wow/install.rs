@@ -93,10 +93,23 @@ pub async fn install_addon_with_progress(
 		));
 	}
 
-	let primary = crate::wow::suite::pick_primary_folder(
+	// Prefer TOC X-Curse-Project-ID folders (DBM-Raids-Vanilla over DBM-Azeroth
+	// World Bosses child). CF stamps the same project id on every folder, so
+	// shortest-name fallback would otherwise mark the child as primary.
+	let prefer_project_id: Vec<String> = accepted
+		.iter()
+		.filter(|folder| {
+			crate::wow::toc::read_folder_toc_for_client(&addons_path, folder, &toc_ctx)
+				.and_then(|m| m.curseforge_project_id)
+				.is_some()
+		})
+		.cloned()
+		.collect();
+	let primary = crate::wow::suite::pick_primary_folder_preferring(
 		&accepted,
 		Some(&addon.slug),
 		Some(&addon.name),
+		&prefer_project_id,
 	);
 	let now = Utc::now().to_rfc3339();
 	let thumbnail_url = crate::icon_cache::ensure_cached(Some(addon.id), &addon.thumbnail_url)
@@ -270,14 +283,27 @@ pub async fn install_from_archive(
 		&prefer_project_id,
 	);
 
+	// Multi-folder CF package zip (e.g. DBM-Vanilla_SoD): stamp the single TOC
+	// X-Curse-Project-ID onto every accepted folder so children without that
+	// field (DBM-Azeroth) still share the suite id for collapse / enrich.
+	// Solo folders keep their own TOC id. Ambiguous multi-id zips: per-folder only.
+	let suite_cf_id = shared_suite_curseforge_id(
+		accepted.len() > 1,
+		pending_meta
+			.iter()
+			.filter_map(|(_, meta)| meta.as_ref().and_then(|m| m.curseforge_project_id)),
+	);
+
 	for (folder, meta) in pending_meta {
 		let title = meta.as_ref().and_then(|m| m.title.clone());
 		let author = meta.as_ref().and_then(|m| m.author.clone());
 		let notes = meta.as_ref().and_then(|m| m.notes.clone());
 		let version = meta.as_ref().and_then(|m| m.version.clone());
+		let toc_id = meta.as_ref().and_then(|m| m.curseforge_project_id);
+		let curseforge_id = suite_cf_id.or(toc_id);
 		let entry = ManifestAddon {
 			folder_name: folder.clone(),
-			curseforge_id: None,
+			curseforge_id,
 			curseforge_slug: None,
 			file_id: None,
 			name: title.or_else(|| Some(folder.clone())),
@@ -615,6 +641,25 @@ pub fn find_install_in(list: &[WowInstall], install_id: &str) -> Result<WowInsta
 		.ok_or_else(|| "未找到对应的魔兽版本安装".to_string())
 }
 
+/// When installing a multi-folder archive, if every TOC-declared project id in
+/// the package agrees, return that id so folders missing `X-Curse-Project-ID`
+/// still get the suite bind. Never invent an id from folder names.
+fn shared_suite_curseforge_id(
+	multi_folder: bool,
+	toc_ids: impl IntoIterator<Item = i64>,
+) -> Option<i64> {
+	if !multi_folder {
+		return None;
+	}
+	let mut ids: Vec<i64> = toc_ids.into_iter().collect();
+	ids.sort_unstable();
+	ids.dedup();
+	match ids.as_slice() {
+		[only] => Some(*only),
+		_ => None,
+	}
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -798,6 +843,127 @@ mod tests {
 		);
 		assert!(addons.join("Bar/Bar.toc").is_file());
 		assert!(!staging.exists());
+		let _ = fs::remove_dir_all(root);
+	}
+
+	#[test]
+	fn shared_suite_id_stamps_dbm_vanilla_style_zip() {
+		// DBM-Vanilla_SoD-r837: only DBM-Raids-Vanilla declares 16442.
+		assert_eq!(
+			shared_suite_curseforge_id(true, [16442_i64]),
+			Some(16442)
+		);
+		assert_eq!(
+			shared_suite_curseforge_id(true, std::iter::empty()),
+			None,
+			"no TOC id → do not invent one"
+		);
+		assert_eq!(
+			shared_suite_curseforge_id(false, [16442]),
+			None,
+			"solo folder uses per-TOC id, not suite stamp"
+		);
+		assert_eq!(
+			shared_suite_curseforge_id(true, [16442, 16442]),
+			Some(16442)
+		);
+		assert_eq!(
+			shared_suite_curseforge_id(true, [16442, 8814]),
+			None,
+			"ambiguous multi-id zip → no suite-wide stamp"
+		);
+	}
+
+	#[test]
+	fn manual_multi_folder_manifest_stamps_shared_toc_project_id() {
+		// End-to-end-ish: write a DBM-style zip layout via promote + upsert path
+		// mirrored from install_from_archive (no WoW detect required).
+		let stamp = SystemTime::now()
+			.duration_since(UNIX_EPOCH)
+			.unwrap()
+			.as_nanos();
+		let root = std::env::temp_dir().join(format!("wam-suite-stamp-{stamp}"));
+		let addons = root.join("AddOns");
+		let _ = fs::remove_dir_all(&root);
+		fs::create_dir_all(addons.join("DBM-Azeroth")).unwrap();
+		fs::write(
+			addons.join("DBM-Azeroth/DBM-Azeroth.toc"),
+			"## Interface: 16001\n## Title: World Bosses (Vanilla)\n",
+		)
+		.unwrap();
+		fs::create_dir_all(addons.join("DBM-Raids-Vanilla")).unwrap();
+		fs::write(
+			addons.join("DBM-Raids-Vanilla/DBM-Raids-Vanilla.toc"),
+			"## Interface: 16001\n## Title: Raids (Vanilla)\n## Author: MysticalOS\n## X-Curse-Project-ID: 16442\n",
+		)
+		.unwrap();
+
+		let toc_ctx = toc::ClientContext::from_install("forever", Some("1.0.0.16001"));
+		let accepted: Vec<String> =
+			vec!["DBM-Azeroth".into(), "DBM-Raids-Vanilla".into()];
+		let pending_meta: Vec<(String, Option<toc::TocMeta>)> = accepted
+			.iter()
+			.map(|folder: &String| {
+				(
+					folder.clone(),
+					toc::read_folder_toc_for_client(&addons, folder, &toc_ctx),
+				)
+			})
+			.collect();
+		let suite_cf_id = shared_suite_curseforge_id(
+			accepted.len() > 1,
+			pending_meta
+				.iter()
+				.filter_map(|(_, meta)| meta.as_ref().and_then(|m| m.curseforge_project_id)),
+		);
+		assert_eq!(suite_cf_id, Some(16442));
+
+		let now = "2026-12-01T00:00:00Z".to_string();
+		for (folder, meta) in &pending_meta {
+			let toc_id = meta.as_ref().and_then(|m| m.curseforge_project_id);
+			manifest::upsert(
+				&addons,
+				ManifestAddon {
+					folder_name: folder.clone(),
+					curseforge_id: suite_cf_id.or(toc_id),
+					curseforge_slug: None,
+					file_id: None,
+					name: meta.as_ref().and_then(|m| m.title.clone()),
+					author: meta.as_ref().and_then(|m| m.author.clone()),
+					summary: None,
+					thumbnail_url: None,
+					categories: vec![],
+					flavors: vec![],
+					download_count: None,
+					latest_game_version: None,
+					website_url: None,
+					installed_at: Some(now.clone()),
+					updated_at: Some(now.clone()),
+					version: None,
+					install_source: Some("manual".into()),
+					archive_name: Some("DBM-Vanilla_SoD-r837.zip".into()),
+					related_folders: accepted.clone(),
+					is_primary: folder == "DBM-Raids-Vanilla",
+				},
+			)
+			.unwrap();
+		}
+
+		let stored = manifest::load(&addons);
+		let azeroth = stored
+			.addons
+			.iter()
+			.find(|a| a.folder_name == "DBM-Azeroth")
+			.expect("Azeroth row");
+		let raids = stored
+			.addons
+			.iter()
+			.find(|a| a.folder_name == "DBM-Raids-Vanilla")
+			.expect("Raids row");
+		assert_eq!(azeroth.curseforge_id, Some(16442));
+		assert_eq!(raids.curseforge_id, Some(16442));
+		assert_eq!(azeroth.related_folders.len(), 2);
+
 		let _ = fs::remove_dir_all(root);
 	}
 }
