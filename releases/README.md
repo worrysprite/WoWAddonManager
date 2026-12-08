@@ -1,6 +1,6 @@
 # Windows 预编译包
 
-当前版本：**1.9.2**
+当前版本：**1.10.0**
 
 - 安装包（推荐，支持应用内自动更新）：见 [GitHub Releases](https://github.com/worrysprite/WoWAddonManager/releases/latest) 中的 `*-setup.exe`
 - 便携版：同页的 `WoW-Addon-Manager.exe`（需手动下载替换）
@@ -15,6 +15,9 @@
 - 仓库 Secrets 需配置 `TAURI_SIGNING_PRIVATE_KEY`（可选 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`）。
 
 下载（最新）：https://github.com/worrysprite/WoWAddonManager/releases/latest
+
+## 1.10.0 更新
+- 改进：接入 Tauri 单实例；二次启动不再新建进程，而是还原并聚焦已有主窗口（含最小化 / 隐藏场景）
 
 ## 1.9.2 更新
 - 修复：Forever DBM 合集优先 TOC `X-Curse-Project-ID` 为父项（含 CF 全目录盖章场景），扫描折叠优选 TOC anchor / 有 Author 的 id 目录；富化与兄弟 TOC 回填缺失作者；手动多目录安装时若 TOC 项目 id 唯一则盖到全部 accepted 文件夹。不按文件夹品牌前缀猜合集

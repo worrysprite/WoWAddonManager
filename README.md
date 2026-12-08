@@ -1,6 +1,6 @@
 # WoW Addon Manager
 
-基于 **Tauri 2 + React + TypeScript** 的魔兽世界插件管理器（当前版本 **1.9.2**）。
+基于 **Tauri 2 + React + TypeScript** 的魔兽世界插件管理器（当前版本 **1.10.0**）。
 
 预编译安装包 / 便携版与发版说明见 [`releases/README.md`](releases/README.md)；最新包：https://github.com/worrysprite/WoWAddonManager/releases/latest
 
