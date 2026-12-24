@@ -18,10 +18,12 @@ import {
 import type {
 	AddonJobProgress,
 	AddonScanProgress,
+	AddonSummary,
 	InstalledAddon,
 	SyncReport,
 	WowInstall,
 } from "../types";
+import { listingAddonFromInstalled } from "../addonDetail";
 import { AddonCard } from "./AddonCard";
 import { AddonDetailModal } from "./AddonDetailModal";
 import { ApiDistributionDisabledDialog } from "./ApiDistributionDisabledDialog";
@@ -74,9 +76,12 @@ export function InstalledTab({
 	} | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	const [syncDialog, setSyncDialog] = useState<SyncDialogState | null>(null);
-	const [detail, setDetail] = useState<{ modId: number; title: string } | null>(
-		null,
-	);
+	const [detail, setDetail] = useState<{
+		modId: number;
+		title: string;
+		folderName: string;
+		listingAddon: AddonSummary | null;
+	} | null>(null);
 	const [apiDisabledDialog, setApiDisabledDialog] = useState<
 		Array<{ addonName: string; curseforgeUrl: string }>
 	>([]);
@@ -335,7 +340,7 @@ export function InstalledTab({
 		}
 	}
 
-	async function handleDelete(folderName: string) {
+	async function handleDelete(folderName: string): Promise<boolean> {
 		const forInstallId = install.id;
 		const target = addons.find((a) => a.folderName === folderName);
 		const title = target?.title || folderName;
@@ -356,17 +361,19 @@ export function InstalledTab({
 				cancelLabel: t("installed.deleteCancel"),
 			},
 		);
-		if (!confirmed) return;
-		if (installIdRef.current !== forInstallId) return;
-		if (!markBusy(folderName)) return;
+		if (!confirmed) return false;
+		if (installIdRef.current !== forInstallId) return false;
+		if (!markBusy(folderName)) return false;
 		try {
 			await api.deleteAddon(forInstallId, folderName);
-			if (installIdRef.current !== forInstallId) return;
+			if (installIdRef.current !== forInstallId) return false;
 			setAddons((list) => list.filter((a) => a.folderName !== folderName));
+			return true;
 		} catch (err) {
-			if (installIdRef.current !== forInstallId) return;
+			if (installIdRef.current !== forInstallId) return false;
 			setError(String(err));
 			await loadCached(forInstallId);
+			return false;
 		} finally {
 			if (installIdRef.current === forInstallId) {
 				clearBusy(folderName);
@@ -860,7 +867,15 @@ export function InstalledTab({
 										onUpdate={() => handleUpdate(addon.folderName)}
 										onDelete={() => handleDelete(addon.folderName)}
 										onOpenDetail={(modId, title) =>
-											setDetail({ modId, title })
+											setDetail({
+												modId,
+												title,
+												folderName: addon.folderName,
+												listingAddon: listingAddonFromInstalled(
+													addon,
+													modId,
+												),
+											})
 										}
 									/>
 								))}
@@ -877,6 +892,14 @@ export function InstalledTab({
 						<AddonDetailModal
 							modId={detail.modId}
 							fallbackTitle={detail.title}
+							listingAddon={detail.listingAddon}
+							actionMode="installed"
+							deleteBusy={Boolean(busyIds[detail.folderName])}
+							onDelete={() => {
+								void handleDelete(detail.folderName).then((deleted) => {
+									if (deleted) setDetail(null);
+								});
+							}}
 							onClose={() => setDetail(null)}
 						/>
 					) : null}

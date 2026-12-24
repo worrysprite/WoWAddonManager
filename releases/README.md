@@ -1,6 +1,6 @@
 # Windows 预编译包
 
-当前版本：**1.10.0**
+当前版本：**1.11.0**
 
 - 安装包（推荐，支持应用内自动更新）：见 [GitHub Releases](https://github.com/worrysprite/WoWAddonManager/releases/latest) 中的 `*-setup.exe`
 - 便携版：同页的 `WoW-Addon-Manager.exe`（需手动下载替换）
@@ -15,6 +15,9 @@
 - 仓库 Secrets 需配置 `TAURI_SIGNING_PRIVATE_KEY`（可选 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`）。
 
 下载（最新）：https://github.com/worrysprite/WoWAddonManager/releases/latest
+
+## 1.11.0 更新
+- 详情弹窗顶栏固定图标、插件名与关闭按钮，仅下方内容滚动。浏览列表详情在关闭按钮左侧提供游戏版本下拉与安装（版本与列表项相同：不显示不支持或未安装的客户端）；已安装列表详情不显示下拉，安装改为删除
 
 ## 1.10.0 更新
 - 改进：接入 Tauri 单实例；二次启动不再新建进程，而是还原并聚焦已有主窗口（含最小化 / 隐藏场景）

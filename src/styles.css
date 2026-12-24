@@ -36,7 +36,8 @@ body,
 }
 
 button,
-input {
+input,
+select {
 	font: inherit;
 }
 
@@ -1330,6 +1331,7 @@ button {
 	max-height: min(92vh, 1100px);
 	padding: 24px;
 	gap: 16px;
+	overflow: hidden;
 }
 
 .detail-modal-header {
@@ -1337,6 +1339,52 @@ button {
 	align-items: flex-start;
 	justify-content: space-between;
 	gap: 14px;
+	flex: 0 0 auto;
+	padding-bottom: 14px;
+	border-bottom: 1px solid var(--border);
+}
+
+.detail-modal-actions {
+	display: flex;
+	align-items: center;
+	justify-content: flex-end;
+	flex-wrap: wrap;
+	gap: 8px;
+	flex: 0 0 auto;
+}
+
+.detail-modal-install-hint {
+	font-size: 13px;
+	max-width: 220px;
+	text-align: right;
+}
+
+.detail-modal-version select {
+	min-width: 132px;
+	max-width: 220px;
+	border: 1px solid var(--border);
+	border-radius: 8px;
+	background: #101014;
+	color: var(--text);
+	padding: 7px 10px;
+	outline: none;
+}
+
+.detail-modal-version select:focus {
+	border-color: #5a3a1a;
+}
+
+.detail-modal-progress {
+	min-width: 120px;
+}
+
+.detail-modal-scroll {
+	flex: 1 1 auto;
+	min-height: 0;
+	overflow: auto;
+	display: flex;
+	flex-direction: column;
+	gap: 16px;
 }
 
 .detail-modal-heading {
@@ -1349,6 +1397,7 @@ button {
 .detail-modal-heading h3 {
 	margin: 0 0 4px;
 	font-size: 22px;
+	overflow-wrap: anywhere;
 }
 
 .detail-modal-thumb {
