@@ -1409,6 +1409,14 @@ button {
 	flex: 0 0 auto;
 }
 
+.detail-modal-thumb-fallback {
+	display: grid;
+	place-items: center;
+	color: var(--text-dim);
+	font-weight: 700;
+	font-size: 22px;
+}
+
 .detail-modal-body {
 	display: flex;
 	flex-direction: column;

@@ -102,6 +102,29 @@ function canInstallAddon(addon: AddonSummary | null | undefined): addon is Addon
 	return Boolean(addon && addon.id > 0 && addon.slug.trim());
 }
 
+function DetailThumb({ url, name }: { url?: string | null; name: string }) {
+	const [failed, setFailed] = useState(false);
+	const initial = name.slice(0, 1).toUpperCase() || "?";
+	useEffect(() => {
+		setFailed(false);
+	}, [url]);
+	if (!url || failed) {
+		return (
+			<span className="detail-modal-thumb detail-modal-thumb-fallback" aria-hidden="true">
+				{initial}
+			</span>
+		);
+	}
+	return (
+		<img
+			className="detail-modal-thumb"
+			src={resolveMediaSrc(url)}
+			alt=""
+			onError={() => setFailed(true)}
+		/>
+	);
+}
+
 export function AddonDetailModal({
 	modId,
 	fallbackTitle,
@@ -253,19 +276,10 @@ export function AddonDetailModal({
 			>
 				<div className="detail-modal-header">
 					<div className="detail-modal-heading">
-						{detail?.addon.thumbnailUrl ? (
-							<img
-								className="detail-modal-thumb"
-								src={resolveMediaSrc(detail.addon.thumbnailUrl)}
-								alt=""
-							/>
-						) : listingAddon?.thumbnailUrl ? (
-							<img
-								className="detail-modal-thumb"
-								src={resolveMediaSrc(listingAddon.thumbnailUrl)}
-								alt=""
-							/>
-						) : null}
+						<DetailThumb
+							url={detail?.addon.thumbnailUrl || listingAddon?.thumbnailUrl}
+							name={title}
+						/>
 						<div>
 							<h3 id="addon-detail-title">{title}</h3>
 							{detail || listingAddon ? (
