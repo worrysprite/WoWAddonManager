@@ -1,3 +1,5 @@
+import type { AddonSummary, InstalledAddon } from "./types";
+
 /** Resolve a CurseForge mod id from browse/installed card fields. */
 export function resolveAddonModId(options: {
 	id?: number | null;
@@ -10,6 +12,28 @@ export function resolveAddonModId(options: {
 		return options.curseforgeId;
 	}
 	return null;
+}
+
+/** Header fallback used while Installed-tab detail is loading. */
+export function listingAddonFromInstalled(
+	addon: InstalledAddon,
+	modId: number,
+): AddonSummary {
+	return {
+		id: modId,
+		slug: addon.curseforgeSlug?.trim() || "",
+		name: addon.title,
+		author: addon.author || "",
+		summary: addon.notes || "",
+		thumbnailUrl: addon.thumbnailUrl || "",
+		downloadCount: addon.downloadCount ?? 0,
+		updatedAt: addon.updatedAt || "",
+		latestGameVersion: addon.latestGameVersion || "",
+		categories: addon.categories,
+		flavors: addon.flavors,
+		websiteUrl: addon.websiteUrl || "",
+		latestFileId: addon.fileId ?? null,
+	};
 }
 
 /** Lightweight HTML cleanup before rendering CurseForge description. */

@@ -50,6 +50,8 @@ export type MessageKey =
 	| "detail.screenshots"
 	| "detail.description"
 	| "detail.noDescription"
+	| "detail.gameVersion"
+	| "detail.install"
 	| "apiDisabled.title"
 	| "apiDisabled.body"
 	| "apiDisabled.hint"
@@ -290,6 +292,8 @@ export const en: Messages = {
 	"detail.screenshots": "Screenshots",
 	"detail.description": "Description",
 	"detail.noDescription": "No detailed description available.",
+	"detail.gameVersion": "Game version",
+	"detail.install": "Install",
 	"apiDisabled.title": "Cannot download via API",
 	"apiDisabled.body":
 		"These authors have disabled API distribution, so this app cannot download the files automatically.",
@@ -545,6 +549,8 @@ export const zhCN: Messages = {
 	"detail.screenshots": "截图",
 	"detail.description": "详细介绍",
 	"detail.noDescription": "暂无详细介绍。",
+	"detail.gameVersion": "游戏版本",
+	"detail.install": "安装",
 	"apiDisabled.title": "无法通过 API 下载",
 	"apiDisabled.body":
 		"下列插件的作者禁用了 API 分发，本应用无法自动下载这些文件。",

@@ -77,9 +77,11 @@ export function BrowseTab({ installs, onInstalled }: Props) {
 	>({});
 	const [error, setError] = useState<string | null>(null);
 	const [reloadToken, setReloadToken] = useState(0);
-	const [detail, setDetail] = useState<{ modId: number; title: string } | null>(
-		null,
-	);
+	const [detail, setDetail] = useState<{
+		modId: number;
+		title: string;
+		addon: AddonSummary;
+	} | null>(null);
 	const [apiDisabledDialog, setApiDisabledDialog] = useState<
 		Array<{ addonName: string; curseforgeUrl: string }>
 	>([]);
@@ -386,7 +388,9 @@ export function BrowseTab({ installs, onInstalled }: Props) {
 										selectedFlavorTypeIds={flavors}
 										installStateById={installStateById}
 										onInstall={(installId) => handleInstall(addon, installId)}
-										onOpenDetail={(modId, title) => setDetail({ modId, title })}
+										onOpenDetail={(modId, title) =>
+											setDetail({ modId, title, addon })
+										}
 									/>
 								);
 							})}
@@ -431,6 +435,22 @@ export function BrowseTab({ installs, onInstalled }: Props) {
 				<AddonDetailModal
 					modId={detail.modId}
 					fallbackTitle={detail.title}
+					listingAddon={detail.addon}
+					installs={installs}
+					selectedFlavorTypeIds={flavors}
+					installStateById={(() => {
+						const installStateById: Record<string, BrowseInstallState> = {};
+						for (const install of installs) {
+							installStateById[install.id] = installStateFor(
+								detail.addon,
+								install.id,
+							);
+						}
+						return installStateById;
+					})()}
+					onInstall={(_addon, installId) =>
+						handleInstall(detail.addon, installId)
+					}
 					onClose={() => setDetail(null)}
 				/>
 			) : null}
